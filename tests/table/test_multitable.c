@@ -375,8 +375,109 @@ static void test_two_hash_cache(void)
     assert(iter.hashes[0] == expected.hashes[0]);
 }
 
+static int same_key(hwire_str_t a, const char *b, int ci)
+{
+    if (a.len != strlen(b)) {
+        return 0;
+    }
+    for (size_t i = 0; i < a.len; i++) {
+        char x = a.ptr[i], y = b[i];
+        if (ci && x >= 'A' && x <= 'Z') {
+            x = (char)(x + ('a' - 'A'));
+        }
+        if (ci && y >= 'A' && y <= 'Z') {
+            y = (char)(y + ('a' - 'A'));
+        }
+        if (x != y) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Counts over all segments equal a scan of every pair. Few names of the same
+ * length in small tables give duplicates and shared slots in most rounds. */
+static void test_count(hwire_table_mode_t mode)
+{
+    static const char *const names[] = {"aa", "Aa", "aA", "AA", "bb", "Bb",
+                                        "cc", "dd", "ee", "ff", "gg", "a"};
+    enum {
+        NAMES  = sizeof(names) / sizeof(names[0]),
+        ROUNDS = 20000
+    };
+    uint32_t random        = 1;
+    size_t repeated_across = 0;
+
+    for (size_t round = 0; round < ROUNDS; round++) {
+        segment_t segments[3];
+        hwire_table_key_t key, other;
+        size_t used = 0;
+        hwire_table_key_init(&key, round);
+        hwire_table_key_init(&other, ~(uint64_t)round);
+        for (size_t i = 0; i < 3; i++) {
+            assert(hwire_table_init(
+                       &segments[i].table, &key, mode, segments[i].pairs,
+                       (size_t)1 << i, segments[i].index,
+                       HWIRE_TABLE_SLOTS_CAP_2N) == HWIRE_TABLE_OK);
+        }
+        hwire_table_t *root = &segments[0].table;
+        for (size_t n = round % 8; n > 0; n--) {
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            if (root->tail->len == root->tail->capacity) {
+                assert(hwire_table_link(root, &segments[++used].table) ==
+                       HWIRE_TABLE_OK);
+            }
+            push(root, names[(random >> 16) % NAMES]);
+        }
+
+        for (size_t i = 0; i < NAMES; i++) {
+            for (int ci = 0; ci < 2; ci++) {
+                hwire_table_mode_t needed = ci ? HWIRE_TABLE_CASE_INSENSITIVE :
+                                                 HWIRE_TABLE_CASE_SENSITIVE;
+                const hwire_kv_pair_t *pair, *matches[8] = {NULL};
+                hwire_table_iter_t scan = {.table = NULL}, start = scan;
+                size_t count = 0;
+                while ((pair = hwire_table_iterate(root, &scan)) != NULL) {
+                    if ((mode & needed) && same_key(pair->key, names[i], ci)) {
+                        matches[count++] = pair;
+                    }
+                }
+                assert((ci ? hwire_table_get_ci :
+                             hwire_table_get)(root, names[i], strlen(names[i]),
+                                              &start) == matches[0]);
+                for (int wrong = 0; wrong < 2; wrong++) {
+                    const hwire_table_key_t *from = wrong ? &other : &key;
+                    const hwire_kv_pair_t *first  = NULL;
+                    hwire_table_iter_t iter       = {.table = NULL};
+                    hwire_table_query_t query;
+                    assert((ci ? hwire_table_prepare_ci : hwire_table_prepare)(
+                               from, names[i], strlen(names[i]), &query) ==
+                           HWIRE_TABLE_OK);
+                    assert((ci ? hwire_table_count_ci : hwire_table_count)(
+                               root, &query, &first, &iter) == count);
+                    /* The next functions hide a missing cached hash by
+                     * computing it again, so compare the hashes as well. */
+                    assert(first == matches[0] && iter.table == start.table &&
+                           iter.index == start.index &&
+                           iter.hashes[0] == start.hashes[0] &&
+                           iter.hashes[1] == start.hashes[1]);
+                    for (size_t n = 1; n <= count; n++) {
+                        assert((ci ? hwire_table_next_ci :
+                                     hwire_table_next)(&iter) == matches[n]);
+                    }
+                    repeated_across += iter.table != start.table;
+                }
+            }
+        }
+    }
+    assert(repeated_across > 0);
+}
+
 int main(void)
 {
+    test_count(HWIRE_TABLE_CASE_SENSITIVE);
+    test_count(HWIRE_TABLE_CASE_INSENSITIVE);
+    test_count(HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE);
     test_links(HWIRE_TABLE_CASE_SENSITIVE);
     test_links(HWIRE_TABLE_CASE_INSENSITIVE);
     test_links(HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE);

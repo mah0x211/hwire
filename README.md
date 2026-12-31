@@ -981,6 +981,7 @@ Build the table alongside the parser as described in
 - `hwire_table_key_t` holds two 64-bit hash-key words, copied by initialization.
 - `hwire_table_iter_t` holds a current pair position;
   initialize it with `{0}` for iteration.
+- `hwire_table_query_t` holds a key with its precomputed hash.
 
 `hwire_table_push` copies an `hwire_kv_pair_t`, whose `key` and `value` are
 `hwire_str_t` slices (`len`, `ptr`). It borrows the referenced bytes. Keep the
@@ -1193,6 +1194,54 @@ so the APIs invalidate an exact hash cached for the preceding pair.
 Comparison is selected by the called function: get followed by next_ci is
 supported, and only later CI matches are visited. Cursor fields are maintained
 by the APIs.
+
+```c
+hwire_table_code_t hwire_table_prepare(const hwire_table_key_t *key,
+                                       const char *name, size_t len,
+                                       hwire_table_query_t *query);
+hwire_table_code_t hwire_table_prepare_ci(const hwire_table_key_t *key,
+                                          const char *name, size_t len,
+                                          hwire_table_query_t *query);
+```
+
+Hash a key once, to look it up many times in tables that use the same hash
+key. The query copies the hash key and borrows the name bytes, which must stay
+valid and unchanged. A NULL `key` or `query`, or a NULL `name` with a nonzero
+length, returns `HWIRE_TABLE_EINVAL` and leaves the query unchanged. Threads may
+share a prepared query.
+
+```c
+size_t hwire_table_count(const hwire_table_t *table,
+                         const hwire_table_query_t *query,
+                         const hwire_kv_pair_t **first,
+                         hwire_table_iter_t *iter);
+size_t hwire_table_count_ci(const hwire_table_t *table,
+                            const hwire_table_query_t *query,
+                            const hwire_kv_pair_t **first,
+                            hwire_table_iter_t *iter);
+```
+
+Return the number of pairs in all segments whose key matches, using exact or
+ASCII case-insensitive comparison. One call tells whether a key is absent,
+unique or repeated. `first` and `iter` receive the pair and position that get
+or get_ci would return. Either may be NULL, and both are unchanged when the
+result is zero. The result is also zero if the requested index was not enabled.
+
+The called function selects the comparison. A query prepared for another hash
+key or for the other comparison gives the same result, but its name is hashed
+again for every search.
+
+```c
+/* Once, after choosing the hash key of all header tables. */
+hwire_table_query_t host_query;
+hwire_table_prepare_ci(&hash_key, "Host", 4, &host_query);
+
+/* For each request: Host must be present and must not be repeated. */
+const hwire_kv_pair_t *host;
+if (hwire_table_count_ci(&headers, &host_query, &host, NULL) != 1) {
+    /* reject the request */
+}
+```
 
 ```c
 const hwire_kv_pair_t *hwire_table_iterate(const hwire_table_t *table,

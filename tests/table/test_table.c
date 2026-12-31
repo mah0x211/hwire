@@ -638,8 +638,108 @@ static void test_cursor(void)
     }
 }
 
+typedef hwire_table_code_t (*prepare_fn)(const hwire_table_key_t *,
+                                         const char *, size_t,
+                                         hwire_table_query_t *);
+typedef size_t (*count_fn)(const hwire_table_t *, const hwire_table_query_t *,
+                           const hwire_kv_pair_t **, hwire_table_iter_t *);
+
+static void test_prepare(prepare_fn prepare)
+{
+    hwire_table_key_t key = {
+        {1, 2}
+    };
+    hwire_table_query_t query;
+    memset(&query, 0x5a, sizeof(query));
+    hwire_table_query_t before;
+    memcpy(&before, &query, sizeof(before));
+    assert(prepare(NULL, "a", 1, &query) == HWIRE_TABLE_EINVAL);
+    assert(prepare(&key, NULL, 1, &query) == HWIRE_TABLE_EINVAL);
+    assert(prepare(&key, "a", 1, NULL) == HWIRE_TABLE_EINVAL);
+    assert(memcmp(&query, &before, sizeof(query)) == 0);
+    assert(prepare(&key, NULL, 0, &query) == HWIRE_TABLE_OK);
+    /* The hash key may already be the one inside the query. */
+    assert(prepare(&key, "a", 1, &query) == HWIRE_TABLE_OK);
+    before = query;
+    assert(prepare(&query.key, "a", 1, &query) == HWIRE_TABLE_OK);
+    assert(query.hash == before.hash &&
+           memcmp(&query.key, &key, sizeof(key)) == 0);
+}
+
+static void test_count(prepare_fn prepare, count_fn count, int ci)
+{
+    const hwire_kv_pair_t *first = NULL;
+    hwire_table_iter_t iter      = {.table = NULL};
+    hwire_table_query_t foo, bar, empty;
+
+    init();
+    assert(prepare(&table.key, "Foo", 3, &foo) == HWIRE_TABLE_OK);
+    assert(prepare(&table.key, "bar", 3, &bar) == HWIRE_TABLE_OK);
+    assert(prepare(&table.key, NULL, 0, &empty) == HWIRE_TABLE_OK);
+    assert(count(&table, &foo, &first, &iter) == 0);
+
+    const hwire_kv_pair_t *a = push(&table, &(hwire_kv_pair_t){
+                                                .key = {3, "Foo"}
+    });
+    assert(count(&table, &foo, NULL, NULL) == 1);
+    push(&table, &(hwire_kv_pair_t){
+                     .key = {3, "foo"}
+    });
+    const hwire_kv_pair_t *c = push(&table, &(hwire_kv_pair_t){
+                                                .key = {3, "Foo"}
+    });
+    const hwire_kv_pair_t *d = push(&table, &(hwire_kv_pair_t){.key = {0}});
+
+    /* An absent key leaves both destinations of an earlier match unchanged. */
+    assert(count(&table, &empty, &first, &iter) == 1 && first == d);
+    hwire_table_iter_t before;
+    memcpy(&before, &iter, sizeof(before));
+    assert(count(&table, &bar, &first, &iter) == 0);
+    assert(first == d && memcmp(&iter, &before, sizeof(iter)) == 0);
+    assert(count(&table, &foo, &first, &iter) == (ci ? 3u : 2u));
+    assert(first == a && iter.table == &table && iter.index == 0);
+    if (ci) {
+        assert(hwire_table_next_ci(&iter) == &table.entries[1]);
+        assert(hwire_table_next_ci(&iter) == c);
+        assert(hwire_table_next_ci(&iter) == NULL);
+    } else {
+        assert(hwire_table_next(&iter) == c);
+        assert(hwire_table_next(&iter) == NULL);
+    }
+
+    /* The called function decides the comparison, whatever the query is for. */
+    hwire_table_key_t others[2] = {table.key, table.key};
+    others[0].words[0] ^= 1u;
+    others[1].words[1] ^= 1u;
+    for (size_t i = 0; i < 2; i++) {
+        assert(prepare(&others[i], "Foo", 3, &foo) == HWIRE_TABLE_OK);
+        assert(count(&table, &foo, NULL, NULL) == (ci ? 3u : 2u));
+    }
+    prepare_fn other = ci ? hwire_table_prepare : hwire_table_prepare_ci;
+    assert(other(&table.key, "Foo", 3, &foo) == HWIRE_TABLE_OK);
+    assert(count(&table, &foo, NULL, NULL) == (ci ? 3u : 2u));
+
+    /* Without its index a comparison finds nothing. */
+    hwire_table_key_t key = table.key;
+    assert(hwire_table_init(&table, &key,
+                            ci ? HWIRE_TABLE_CASE_SENSITIVE :
+                                 HWIRE_TABLE_CASE_INSENSITIVE,
+                            entries, CAP, index_storage,
+                            HWIRE_TABLE_SLOTS_CAP_2N) == HWIRE_TABLE_OK);
+    push(&table, &(hwire_kv_pair_t){
+                     .key = {3, "Foo"}
+    });
+    memcpy(&before, &iter, sizeof(before));
+    assert(count(&table, &foo, &first, &iter) == 0);
+    assert(first == a && memcmp(&iter, &before, sizeof(iter)) == 0);
+}
+
 int main(void)
 {
+    test_prepare(hwire_table_prepare);
+    test_prepare(hwire_table_prepare_ci);
+    test_count(hwire_table_prepare, hwire_table_count, 0);
+    test_count(hwire_table_prepare_ci, hwire_table_count_ci, 1);
     test_capacity();
     test_index_modes_and_initialization();
     test_chains();
