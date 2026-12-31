@@ -10,6 +10,7 @@ from pathlib import Path
 BENCH = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BENCH / "shared/scripts"))
 from registration import registered
+from report_common import environment_block
 
 
 def module(name, path):
@@ -50,6 +51,12 @@ class ReportContractTests(unittest.TestCase):
         first = next(line for line in output.getvalue().splitlines() if line.startswith("| B "))
         self.assertIn("1.00×", first)
         self.assertIn("Baseline", first)
+
+    def test_environment_accepts_undetected_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "platform.txt"
+            path.write_text("os: Linux\ncpu: \n")
+            self.assertRegex(environment_block(path), r"(?m)^os  : Linux\ncpu : $")
 
     def test_hashmap_report_excludes_inactive_variants_and_maps(self):
         with tempfile.TemporaryDirectory() as tmp:
