@@ -714,6 +714,105 @@ const hwire_kv_pair_t *hwire_table_next_ci(hwire_table_iter_t *iter)
                                find_slot_ci, update_next_iter_ci);
 }
 
+/** Validate a name, then store it with the hash for one comparison. */
+static inline hwire_table_code_t
+prepare_query(const hwire_table_key_t *key, const char *name, size_t len,
+              hwire_table_mode_t mode, compute_bytes_hash_fn compute_bytes_hash,
+              hwire_table_query_t *query)
+{
+    if (!key || !query || (len && !name)) {
+        return HWIRE_TABLE_EINVAL;
+    }
+    *query = (hwire_table_query_t){
+        .name = {.ptr = name, .len = len},
+        .key  = *key,
+        .hash = compute_bytes_hash(key, name, len),
+        .mode = mode,
+    };
+    return HWIRE_TABLE_OK;
+}
+
+/** Prepare a key for exact counts. */
+hwire_table_code_t hwire_table_prepare(const hwire_table_key_t *key,
+                                       const char *name, size_t len,
+                                       hwire_table_query_t *query)
+{
+    return prepare_query(key, name, len, HWIRE_TABLE_CASE_SENSITIVE,
+                         compute_bytes_hash_cs, query);
+}
+
+/** Prepare a key for ASCII-CI counts. */
+hwire_table_code_t hwire_table_prepare_ci(const hwire_table_key_t *key,
+                                          const char *name, size_t len,
+                                          hwire_table_query_t *query)
+{
+    return prepare_query(key, name, len, HWIRE_TABLE_CASE_INSENSITIVE,
+                         compute_bytes_hash_ci, query);
+}
+
+/** Probe each segment with one hash and count its duplicate chain. A hash for
+ * another key or comparison would miss stored pairs, so it is not used. */
+static inline size_t
+count_key(const hwire_table_t *table, const hwire_table_query_t *query,
+          hwire_table_mode_t mode, compute_bytes_hash_fn compute_bytes_hash,
+          get_next_index_fn get_next_index, find_slot_fn lookup_slot,
+          const hwire_kv_pair_t **first, hwire_table_iter_t *iter,
+          update_iter_fn update_iter)
+{
+    if (!table->len || !(table->mode & mode)) {
+        return 0;
+    }
+
+    hwire_str_t name = query->name;
+    uint64_t hash    = query->hash;
+    if (query->mode != mode || query->key.words[0] != table->key.words[0] ||
+        query->key.words[1] != table->key.words[1]) {
+        hash = compute_bytes_hash(&table->key, name.ptr, name.len);
+    }
+
+    size_t count = 0;
+    for (; table; table = table->next) {
+        uint16_t ref;
+
+        (void)lookup_slot(table, name.ptr, name.len, hash, &ref);
+        if (ref != EMPTY && count == 0) {
+            uint16_t index = (uint16_t)(ref - 1u);
+            if (first) {
+                *first = &table->entries[index];
+            }
+            if (iter) {
+                update_iter(iter, table, index, hash);
+            }
+        }
+        for (; ref != EMPTY; ref = get_next_index(table)[ref - 1u]) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/** Count exact matches. */
+size_t hwire_table_count(const hwire_table_t *table,
+                         const hwire_table_query_t *query,
+                         const hwire_kv_pair_t **first,
+                         hwire_table_iter_t *iter)
+{
+    return count_key(table, query, HWIRE_TABLE_CASE_SENSITIVE,
+                     compute_bytes_hash_cs, get_next_index_cs, find_slot_cs,
+                     first, iter, update_iter_cs);
+}
+
+/** Count ASCII-CI matches. */
+size_t hwire_table_count_ci(const hwire_table_t *table,
+                            const hwire_table_query_t *query,
+                            const hwire_kv_pair_t **first,
+                            hwire_table_iter_t *iter)
+{
+    return count_key(table, query, HWIRE_TABLE_CASE_INSENSITIVE,
+                     compute_bytes_hash_ci, get_next_index_ci, find_slot_ci,
+                     first, iter, update_iter_ci);
+}
+
 /** Advance after the cursor's current pair; full iteration does not hash keys.
  */
 const hwire_kv_pair_t *hwire_table_iterate(const hwire_table_t *table,

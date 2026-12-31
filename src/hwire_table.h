@@ -112,6 +112,15 @@ typedef struct {
         hashes[2]; /**< [0] exact, [1] ASCII-CI; zero triggers recomputation */
 } hwire_table_iter_t;
 
+/** A key with its precomputed hash, reusable for any number of counts.
+ * Fields are maintained by the prepare functions; do not modify them. */
+typedef struct {
+    hwire_str_t name;        /**< Borrowed key bytes */
+    hwire_table_key_t key;   /**< Hash key used for hash */
+    uint64_t hash;           /**< Hash for the comparison in mode */
+    hwire_table_mode_t mode; /**< Exact or ASCII-CI */
+} hwire_table_query_t;
+
 /** Results of operations that can reject an input or exhaust pair capacity. */
 typedef enum {
     HWIRE_TABLE_OK        = 0,
@@ -272,6 +281,66 @@ const hwire_kv_pair_t *hwire_table_next(hwire_table_iter_t *iter);
  * revisited.
  */
 const hwire_kv_pair_t *hwire_table_next_ci(hwire_table_iter_t *iter);
+
+/**
+ * @brief Hash a key once for repeated exact counts.
+ * @param key Non-NULL hash key of the tables to search.
+ * @param name Key bytes to search for. A nonempty name needs a pointer.
+ * @param len Number of name bytes; embedded NUL bytes are significant.
+ * @param query Non-NULL destination.
+ * @return HWIRE_TABLE_OK or HWIRE_TABLE_EINVAL for invalid arguments, which
+ *         leave the query unchanged.
+ *
+ * Copies the hash key and borrows the name, whose bytes must stay valid and
+ * unchanged while the query is used. Counting does not modify a query, so
+ * threads may share it.
+ */
+hwire_table_code_t hwire_table_prepare(const hwire_table_key_t *key,
+                                       const char *name, size_t len,
+                                       hwire_table_query_t *query);
+
+/**
+ * @brief Hash a key once for repeated ASCII-CI counts.
+ *
+ * Arguments and result are those of hwire_table_prepare. The name may use any
+ * letter case.
+ */
+hwire_table_code_t hwire_table_prepare_ci(const hwire_table_key_t *key,
+                                          const char *name, size_t len,
+                                          hwire_table_query_t *query);
+
+/**
+ * @brief Count the pairs whose key matches a prepared one exactly.
+ * @param table Non-NULL initialized table.
+ * @param query Non-NULL prepared query.
+ * @param first Optional destination for the first matching pair.
+ * @param iter Optional destination for the position of that pair.
+ * @return Number of matching pairs in all segments; zero if absent or exact
+ *         indexing was disabled during initialization, which leaves first and
+ *         iter unchanged.
+ *
+ * One call tells whether a key is absent, unique or repeated. The first pair
+ * and position are those of hwire_table_get, so hwire_table_next continues
+ * from iter. This function selects the comparison: a query prepared for
+ * another hash key or by hwire_table_prepare_ci gives the same result, but its
+ * name is hashed again for every search.
+ */
+size_t hwire_table_count(const hwire_table_t *table,
+                         const hwire_table_query_t *query,
+                         const hwire_kv_pair_t **first,
+                         hwire_table_iter_t *iter);
+
+/**
+ * @brief Count the pairs whose key matches a prepared one ignoring ASCII case.
+ *
+ * Arguments and result are those of hwire_table_count, with the first pair and
+ * position of hwire_table_get_ci. The prepared hash is used if the query comes
+ * from hwire_table_prepare_ci with the hash key of the table.
+ */
+size_t hwire_table_count_ci(const hwire_table_t *table,
+                            const hwire_table_query_t *query,
+                            const hwire_kv_pair_t **first,
+                            hwire_table_iter_t *iter);
 
 /**
  * @brief Visit every pair in push order, independently of key equality.
