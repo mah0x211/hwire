@@ -19,7 +19,9 @@ def environment_block(path):
     """Format common environment metadata, excluding adapter build details."""
     if not path.exists():
         return ""
-    rows = [line.strip().split(": ", 1) for line in path.read_text().splitlines()
+    # Split before stripping: an undetected value leaves "cpu: " in the file.
+    rows = [[part.strip() for part in line.split(": ", 1)]
+            for line in path.read_text().splitlines()
             if ": " in line
             and line.split(": ", 1)[0] not in {"compiler", "cflags", "cxx", "cxxflags"}
             and not line.split(": ", 1)[0].endswith((" build", " variants"))]
