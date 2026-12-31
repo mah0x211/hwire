@@ -2,6 +2,7 @@
 #include "hwire.h"
 #include "hwire_table.h"
 #include <stdlib.h>
+#include <string.h>
 
 enum {
     APP_INITIAL_CAPACITY = 32
@@ -21,6 +22,14 @@ typedef struct {
     hwire_request_t request;
     app_request_header_t header;
 } app_request_t;
+
+/* Requests and prepared queries share one process-wide hash key. */
+static hwire_table_key_t app_table_key(void)
+{
+    hwire_table_key_t key;
+    hwire_table_key_init(&key, UINT64_C(42));
+    return key;
+}
 
 /* Context, entry and index backing are acquired together. */
 static app_request_t *app_request_new(const unsigned char *data, size_t len,
@@ -42,8 +51,7 @@ static app_request_t *app_request_new(const unsigned char *data, size_t len,
     };
     s->header.index = (hwire_table_index_t *)(s->header.entries + hc);
     if (hc != 0) {
-        hwire_table_key_t key;
-        hwire_table_key_init(&key, UINT64_C(42));
+        hwire_table_key_t key = app_table_key();
         if (hwire_table_init(&s->header.table, &key,
                              HWIRE_TABLE_CASE_INSENSITIVE, s->header.entries,
                              hc, s->header.index,
@@ -117,6 +125,44 @@ size_t hwire_header_lookup(const void *context, const char *key, size_t len)
     const hwire_kv_pair_t *pair =
         hwire_table_get_ci(&request->header.table, key, len, NULL);
     return pair != NULL ? pair->value.len + 1 : 0;
+}
+
+/* The table query borrows its name, so both are allocated together. */
+typedef struct {
+    hwire_table_query_t query;
+    char name[];
+} app_header_query_t;
+
+void *hwire_header_query_new(const char *key, size_t len)
+{
+    app_header_query_t *query = malloc(sizeof(*query) + len);
+    if (query == NULL) {
+        return NULL;
+    }
+    memcpy(query->name, key, len);
+    hwire_table_key_t table_key = app_table_key();
+    if (hwire_table_prepare_ci(&table_key, query->name, len, &query->query) !=
+        HWIRE_TABLE_OK) {
+        free(query);
+        return NULL;
+    }
+    return query;
+}
+
+void hwire_header_query_free(void *query)
+{
+    free(query);
+}
+
+size_t hwire_header_lookup_prepared(const void *context, const void *prepared)
+{
+    const app_request_t *request    = context;
+    const app_header_query_t *query = prepared;
+    const hwire_kv_pair_t *pair;
+    return hwire_table_count_ci(&request->header.table, &query->query, &pair,
+                                NULL) != 0 ?
+               pair->value.len + 1 :
+               0;
 }
 
 static int store_request(hwire_ctx_t *parser, hwire_request_t *request)

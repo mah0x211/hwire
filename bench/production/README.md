@@ -203,8 +203,8 @@ void name_header_query_free(void *query);
 ## Environment
 
 ```text
-date                 : 2026-10-10T08:31:25+09:00
-uname                : Linux 6.8.0-142-generic x86_64
+date                 : 2027-01-01T00:27:53+09:00
+uname                : Linux 6.8.0-155-generic x86_64
 os                   : Ubuntu 24.04.3 LTS
 cpu                  : AMD Ryzen 7 PRO 4750GE with Radeon Graphics
 clock                : 3.09 GHz
@@ -319,7 +319,7 @@ during parsing.
 
 - Adapter: [request.c](hwire/request.c)
 - Library: Current sources in `../../src/`
-- Compiler: <!-- compiler:compiler -->`gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`<!-- /compiler -->
+- Compiler: <!-- compiler:compiler -->`cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`<!-- /compiler -->
 - CFLAGS: <!-- flags:cflags -->`-O2 -DNDEBUG -std=c11`<!-- /flags -->
   - `nosimd`: `-DHWIRE_NO_SIMD -DHWIRE_NO_AES -fno-tree-vectorize`; scalar parser and SipHash-1-3.
   - `sse2`: Default x86-64 target; SSE2 parser and SipHash-1-3.
@@ -332,8 +332,10 @@ during parsing.
 The adapter acquires `app_request_t` and a 32-entry table together, with the parser
 context on the stack. The table uses an 8N index and a deterministic key derived
 from seed 42. `make VARIANTS=siphash` adds `-DHWIRE_NO_AES` to select the fallback.
-String lookup calls `hwire_table_get_ci` directly. The adapter uses ordinary
-case-insensitive table storage without reserved-name or prepared-query support.
+String lookup calls `hwire_table_get_ci` directly. Prepared lookup owns a copy of
+the name with its hash and calls `hwire_table_count_ci`, which skips hashing but
+still compares the name and also counts repeated headers. The table has no
+reserved names.
 
 </details>
 
@@ -348,7 +350,7 @@ with dedicated references for known header names.
 
 - Adapter: [request.c](nginx/request.c)
 - Library: [nginx 1.31.6](https://github.com/nginx/nginx/tree/release-1.31.6), revision `45a318d05a0fd23f57ffe9579f7f0969c0fe402a`
-- Compiler: <!-- compiler:compiler -->`gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`<!-- /compiler -->
+- Compiler: <!-- compiler:compiler -->`cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`<!-- /compiler -->
 - CFLAGS: <!-- flags:cflags -->`-O2 -DNDEBUG -std=c11`<!-- /flags --> `-ffunction-sections -fdata-sections`
   - `nosimd`: `-fno-tree-vectorize`; no explicit parser SIMD path.
   - `native`: `-march=native` on x86-64; `-mcpu=native` on ARM.
@@ -379,7 +381,7 @@ H2O request/header representation.
 
 - Adapter: [request.c](h2o/request.c)
 - Library: [H2O](https://github.com/h2o/h2o/tree/5da50541a4b6a038c9cea493f740747cf964f4a8), revision `5da50541a4b6a038c9cea493f740747cf964f4a8`; uses the bundled picohttpparser
-- Compiler: <!-- compiler:compiler -->`gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`<!-- /compiler -->
+- Compiler: <!-- compiler:compiler -->`cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`<!-- /compiler -->
 - CFLAGS: <!-- flags:cflags -->`-O2 -DNDEBUG -std=c11`<!-- /flags --> `-D_GNU_SOURCE -ffunction-sections -fdata-sections`
   - `nosimd`: `-fno-tree-vectorize`; baseline picohttpparser without SSE4.2.
   - `sse42` (x86-64): `-msse4.2`; enables picohttpparser's SSE4.2 path.
@@ -412,7 +414,7 @@ RequestHead and HeaderMap objects.
 
 - Adapter: [request.c](actix_web/request.c), [parser.rs](actix_web/parser.rs)
 - Library: [Actix Web](https://github.com/actix/actix-web/tree/714572c5eca7a012b771dd9a978767e7573697a8), revision `714572c5eca7a012b771dd9a978767e7573697a8`; actix-http 3.18.12; httparse 1.10.1 fetched by Cargo and pinned in `Cargo.lock`
-- Compiler: <!-- compiler:actix_web -->`rustc 1.93.1 (01f6ddf75 2026-02-11)`<!-- /compiler -->; C ABI shim: <!-- compiler:compiler -->`gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`<!-- /compiler -->
+- Compiler: <!-- compiler:actix_web -->`rustc 1.93.1 (01f6ddf75 2026-02-11)`<!-- /compiler -->; C ABI shim: <!-- compiler:compiler -->`cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`<!-- /compiler -->
 - CFLAGS: <!-- flags:cflags -->`-O2 -DNDEBUG -std=c11`<!-- /flags --> (C ABI shim)
   - `native`: `-march=native` on x86-64; `-mcpu=native` on ARM.
 - RUSTFLAGS:
@@ -568,128 +570,144 @@ Parse + Post-process includes initialization, HTTP parsing and native header sto
 
 | Implementation               | Mean ± SD (ns/request) | Relative | Throughput   | RCIW  |
 | ---------------------------- | ---------------------- | -------- | ------------ | ----- |
-| hwire + hwire_table (native) | 483.18 ±4.13           | 1.00×    | 2.07 M req/s | 1.19% |
-| hwire + hwire_table (SSE4.2) | 637.13 ±6.73           | 1.32×    | 1.57 M req/s | 1.48% |
-| hwire + hwire_table (SSE2)   | 740.58 ±5.91           | 1.53×    | 1.35 M req/s | 1.12% |
-| H2O (native)                 | 750.66 ±6.67           | 1.55×    | 1.33 M req/s | 1.24% |
-| H2O (SSE4.2)                 | 834.28 ±15.45          | 1.73×    | 1.20 M req/s | 1.72% |
-| hwire + hwire_table (scalar) | 888.99 ±3.17           | 1.84×    | 1.12 M req/s | 0.50% |
-| H2O (scalar)                 | 1019.38 ±13.58         | 2.11×    | 0.98 M req/s | 1.86% |
-| nginx (scalar)               | 1138.18 ±10.21         | 2.36×    | 0.88 M req/s | 1.25% |
-| nginx (native)               | 1211.02 ±13.40         | 2.51×    | 0.83 M req/s | 1.55% |
-| Actix Web (native)           | 1403.19 ±11.80         | 2.90×    | 0.71 M req/s | 1.18% |
-| Actix Web (scalar)           | 1478.04 ±15.24         | 3.06×    | 0.68 M req/s | 1.44% |
-| Actix Web (SSE4.2)           | 1527.85 ±20.73         | 3.16×    | 0.65 M req/s | 1.90% |
+| hwire + hwire_table (native) | 454.24 ±3.25           | 1.00×    | 2.20 M req/s | 1.00% |
+| hwire + hwire_table (SSE4.2) | 667.70 ±9.82           | 1.47×    | 1.50 M req/s | 1.61% |
+| hwire + hwire_table (SSE2)   | 720.81 ±13.04          | 1.59×    | 1.39 M req/s | 1.98% |
+| H2O (native)                 | 820.91 ±10.49          | 1.81×    | 1.22 M req/s | 1.79% |
+| H2O (SSE4.2)                 | 839.36 ±6.68           | 1.85×    | 1.19 M req/s | 1.11% |
+| hwire + hwire_table (scalar) | 906.24 ±15.85          | 2.00×    | 1.10 M req/s | 1.91% |
+| H2O (scalar)                 | 1040.98 ±15.84         | 2.29×    | 0.96 M req/s | 1.66% |
+| nginx (scalar)               | 1153.24 ±20.67         | 2.54×    | 0.87 M req/s | 1.96% |
+| nginx (native)               | 1265.50 ±19.21         | 2.79×    | 0.79 M req/s | 1.66% |
+| Actix Web (native)           | 1384.63 ±29.34         | 3.05×    | 0.72 M req/s | 1.97% |
+| Actix Web (scalar)           | 1450.68 ±9.77          | 3.19×    | 0.69 M req/s | 0.94% |
+| Actix Web (SSE4.2)           | 1612.29 ±176.93 †      | 3.55×    | 0.62 M req/s | 6.22% |
 
 
 ### Lookup Hit — Known Headers
 
-| Implementation                        | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
-| ------------------------------------- | --------------------- | -------- | ------------------ | ----- |
-| nginx (scalar) (prepared)             | 2.61 ±0.02            | 1.00×    | 383.14 M lookups/s | 1.07% |
-| nginx (native) (prepared)             | 2.63 ±0.04            | 1.01×    | 380.23 M lookups/s | 1.66% |
-| H2O (native) (prepared)               | 4.33 ±0.12            | 1.66×    | 230.95 M lookups/s | 1.84% |
-| H2O (scalar) (prepared)               | 4.96 ±0.27 †          | 1.90×    | 201.61 M lookups/s | 3.04% |
-| H2O (SSE4.2) (prepared)               | 6.05 ±0.17            | 2.32×    | 165.29 M lookups/s | 1.78% |
-| Actix Web (native) (prepared)         | 6.42 ±0.03            | 2.46×    | 155.76 M lookups/s | 0.74% |
-| Actix Web (scalar) (prepared)         | 6.48 ±0.03            | 2.48×    | 154.32 M lookups/s | 0.65% |
-| Actix Web (SSE4.2) (prepared)         | 6.48 ±0.05            | 2.48×    | 154.32 M lookups/s | 1.04% |
-| H2O (native) (string)                 | 14.99 ±0.59 †         | 5.74×    | 66.71 M lookups/s  | 2.23% |
-| nginx (scalar) (string)               | 15.46 ±0.14           | 5.92×    | 64.68 M lookups/s  | 1.30% |
-| nginx (native) (string)               | 15.53 ±0.16           | 5.95×    | 64.39 M lookups/s  | 1.42% |
-| hwire + hwire_table (native) (string) | 16.82 ±0.16           | 6.44×    | 59.45 M lookups/s  | 1.36% |
-| H2O (SSE4.2) (string)                 | 17.42 ±0.89 †         | 6.67×    | 57.41 M lookups/s  | 2.88% |
-| H2O (scalar) (string)                 | 17.49 ±0.40           | 6.70×    | 57.18 M lookups/s  | 1.87% |
-| Actix Web (native) (string)           | 20.32 ±0.14           | 7.79×    | 49.21 M lookups/s  | 0.93% |
-| Actix Web (scalar) (string)           | 21.20 ±0.07           | 8.12×    | 47.17 M lookups/s  | 0.45% |
-| Actix Web (SSE4.2) (string)           | 21.27 ±0.13           | 8.15×    | 47.01 M lookups/s  | 0.85% |
-| hwire + hwire_table (SSE4.2) (string) | 21.34 ±0.18           | 8.18×    | 46.86 M lookups/s  | 1.18% |
-| hwire + hwire_table (SSE2) (string)   | 21.42 ±0.13           | 8.21×    | 46.69 M lookups/s  | 0.84% |
-| hwire + hwire_table (scalar) (string) | 21.96 ±0.18           | 8.41×    | 45.54 M lookups/s  | 1.16% |
+| Implementation                          | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
+| --------------------------------------- | --------------------- | -------- | ------------------ | ----- |
+| nginx (scalar) (prepared)               | 2.67 ±0.02            | 1.00×    | 374.53 M lookups/s | 0.97% |
+| nginx (native) (prepared)               | 2.69 ±0.04            | 1.01×    | 371.75 M lookups/s | 1.42% |
+| H2O (native) (prepared)                 | 4.48 ±0.07            | 1.68×    | 223.21 M lookups/s | 1.58% |
+| H2O (scalar) (prepared)                 | 5.45 ±0.05            | 2.04×    | 183.49 M lookups/s | 1.25% |
+| H2O (SSE4.2) (prepared)                 | 5.99 ±0.14            | 2.24×    | 166.94 M lookups/s | 1.98% |
+| Actix Web (native) (prepared)           | 6.58 ±0.08            | 2.46×    | 151.98 M lookups/s | 1.72% |
+| Actix Web (SSE4.2) (prepared)           | 6.63 ±0.02            | 2.48×    | 150.83 M lookups/s | 0.46% |
+| Actix Web (scalar) (prepared)           | 6.73 ±0.03            | 2.52×    | 148.59 M lookups/s | 0.58% |
+| hwire + hwire_table (native) (prepared) | 11.77 ±0.05           | 4.41×    | 84.96 M lookups/s  | 0.61% |
+| hwire + hwire_table (SSE2) (prepared)   | 11.90 ±0.11           | 4.46×    | 84.03 M lookups/s  | 1.28% |
+| hwire + hwire_table (scalar) (prepared) | 11.96 ±0.07           | 4.48×    | 83.61 M lookups/s  | 0.86% |
+| hwire + hwire_table (SSE4.2) (prepared) | 13.37 ±0.50 †         | 5.01×    | 74.79 M lookups/s  | 2.11% |
+| H2O (native) (string)                   | 14.81 ±0.13           | 5.55×    | 67.52 M lookups/s  | 1.24% |
+| nginx (scalar) (string)                 | 15.95 ±0.09           | 5.97×    | 62.70 M lookups/s  | 0.79% |
+| H2O (SSE4.2) (string)                   | 16.70 ±0.23           | 6.25×    | 59.88 M lookups/s  | 1.90% |
+| nginx (native) (string)                 | 16.70 ±2.27 †         | 6.25×    | 59.88 M lookups/s  | 7.69% |
+| hwire + hwire_table (native) (string)   | 17.27 ±0.21           | 6.47×    | 57.90 M lookups/s  | 1.72% |
+| H2O (scalar) (string)                   | 17.41 ±0.57           | 6.52×    | 57.44 M lookups/s  | 1.86% |
+| Actix Web (native) (string)             | 20.96 ±0.09           | 7.85×    | 47.71 M lookups/s  | 0.59% |
+| Actix Web (scalar) (string)             | 21.79 ±0.06           | 8.16×    | 45.89 M lookups/s  | 0.40% |
+| hwire + hwire_table (scalar) (string)   | 21.89 ±0.15           | 8.20×    | 45.68 M lookups/s  | 0.95% |
+| hwire + hwire_table (SSE2) (string)     | 21.89 ±0.25           | 8.20×    | 45.68 M lookups/s  | 1.61% |
+| Actix Web (SSE4.2) (string)             | 21.90 ±0.05           | 8.20×    | 45.66 M lookups/s  | 0.34% |
+| hwire + hwire_table (SSE4.2) (string)   | 21.90 ±0.12           | 8.20×    | 45.66 M lookups/s  | 0.75% |
 
 Searches Host, Accept, Cookie, User-Agent, Connection and Referer, in that order, repeated with equal frequency.
 
 
 ### Lookup Hit — Unknown Headers
 
-| Implementation                        | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
-| ------------------------------------- | --------------------- | -------- | ------------------ | ----- |
-| Actix Web (native) (prepared)         | 9.83 ±0.14            | 1.00×    | 101.73 M lookups/s | 1.53% |
-| Actix Web (scalar) (prepared)         | 9.86 ±0.05            | 1.00×    | 101.42 M lookups/s | 0.77% |
-| Actix Web (SSE4.2) (prepared)         | 9.87 ±0.05            | 1.00×    | 101.32 M lookups/s | 0.69% |
-| nginx (scalar) (prepared)             | 12.05 ±0.15           | 1.23×    | 82.99 M lookups/s  | 1.79% |
-| nginx (native) (prepared)             | 12.89 ±0.10           | 1.31×    | 77.58 M lookups/s  | 1.05% |
-| H2O (native) (prepared)               | 12.98 ±0.25           | 1.32×    | 77.04 M lookups/s  | 1.79% |
-| H2O (SSE4.2) (prepared)               | 13.28 ±0.18           | 1.35×    | 75.30 M lookups/s  | 1.48% |
-| H2O (scalar) (prepared)               | 13.31 ±0.34           | 1.35×    | 75.13 M lookups/s  | 1.90% |
-| hwire + hwire_table (native) (string) | 19.51 ±0.13           | 1.98×    | 51.26 M lookups/s  | 0.96% |
-| H2O (SSE4.2) (string)                 | 25.31 ±0.24           | 2.57×    | 39.51 M lookups/s  | 1.32% |
-| hwire + hwire_table (SSE2) (string)   | 25.82 ±0.14           | 2.63×    | 38.73 M lookups/s  | 0.76% |
-| hwire + hwire_table (SSE4.2) (string) | 25.83 ±0.16           | 2.63×    | 38.71 M lookups/s  | 0.88% |
-| hwire + hwire_table (scalar) (string) | 26.57 ±0.26           | 2.70×    | 37.64 M lookups/s  | 1.37% |
-| H2O (native) (string)                 | 27.74 ±0.28           | 2.82×    | 36.05 M lookups/s  | 1.40% |
-| nginx (scalar) (string)               | 28.21 ±0.21           | 2.87×    | 35.45 M lookups/s  | 1.03% |
-| nginx (native) (string)               | 28.25 ±0.21           | 2.87×    | 35.40 M lookups/s  | 1.03% |
-| H2O (scalar) (string)                 | 29.99 ±0.42           | 3.05×    | 33.34 M lookups/s  | 1.53% |
-| Actix Web (native) (string)           | 52.09 ±0.24           | 5.30×    | 19.20 M lookups/s  | 0.65% |
-| Actix Web (scalar) (string)           | 52.96 ±0.39           | 5.39×    | 18.88 M lookups/s  | 1.03% |
-| Actix Web (SSE4.2) (string)           | 53.41 ±0.44           | 5.43×    | 18.72 M lookups/s  | 1.15% |
+| Implementation                          | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
+| --------------------------------------- | --------------------- | -------- | ------------------ | ----- |
+| Actix Web (native) (prepared)           | 9.93 ±0.04            | 1.00×    | 100.70 M lookups/s | 0.59% |
+| Actix Web (SSE4.2) (prepared)           | 10.05 ±0.05           | 1.01×    | 99.50 M lookups/s  | 0.75% |
+| Actix Web (scalar) (prepared)           | 10.14 ±0.17           | 1.02×    | 98.62 M lookups/s  | 1.88% |
+| nginx (scalar) (prepared)               | 11.66 ±0.44 †         | 1.17×    | 85.76 M lookups/s  | 2.16% |
+| H2O (scalar) (prepared)                 | 12.48 ±0.09           | 1.26×    | 80.13 M lookups/s  | 0.95% |
+| H2O (native) (prepared)                 | 12.78 ±0.29           | 1.29×    | 78.25 M lookups/s  | 1.87% |
+| H2O (SSE4.2) (prepared)                 | 12.90 ±0.44           | 1.30×    | 77.52 M lookups/s  | 1.94% |
+| nginx (native) (prepared)               | 13.21 ±0.09           | 1.33×    | 75.70 M lookups/s  | 0.96% |
+| hwire + hwire_table (native) (prepared) | 13.90 ±0.07           | 1.40×    | 71.94 M lookups/s  | 0.70% |
+| hwire + hwire_table (scalar) (prepared) | 14.26 ±0.30           | 1.44×    | 70.13 M lookups/s  | 1.71% |
+| hwire + hwire_table (SSE2) (prepared)   | 14.71 ±1.62 †         | 1.48×    | 67.98 M lookups/s  | 6.25% |
+| hwire + hwire_table (SSE4.2) (prepared) | 15.82 ±0.30           | 1.59×    | 63.21 M lookups/s  | 1.79% |
+| hwire + hwire_table (native) (string)   | 20.06 ±0.10           | 2.02×    | 49.85 M lookups/s  | 0.71% |
+| H2O (SSE4.2) (string)                   | 23.44 ±0.19           | 2.36×    | 42.66 M lookups/s  | 1.11% |
+| hwire + hwire_table (SSE2) (string)     | 26.41 ±0.08           | 2.66×    | 37.86 M lookups/s  | 0.42% |
+| hwire + hwire_table (scalar) (string)   | 26.48 ±0.46           | 2.67×    | 37.76 M lookups/s  | 1.63% |
+| hwire + hwire_table (SSE4.2) (string)   | 26.52 ±0.10           | 2.67×    | 37.71 M lookups/s  | 0.54% |
+| H2O (scalar) (string)                   | 27.47 ±1.23 †         | 2.77×    | 36.40 M lookups/s  | 2.54% |
+| nginx (native) (string)                 | 28.99 ±0.51           | 2.92×    | 34.49 M lookups/s  | 1.64% |
+| nginx (scalar) (string)                 | 29.05 ±0.62           | 2.93×    | 34.42 M lookups/s  | 1.97% |
+| H2O (native) (string)                   | 29.47 ±0.31           | 2.97×    | 33.93 M lookups/s  | 1.46% |
+| Actix Web (native) (string)             | 53.38 ±0.71           | 5.38×    | 18.73 M lookups/s  | 1.47% |
+| Actix Web (scalar) (string)             | 54.02 ±0.17           | 5.44×    | 18.51 M lookups/s  | 0.44% |
+| Actix Web (SSE4.2) (string)             | 54.17 ±0.31           | 5.46×    | 18.46 M lookups/s  | 0.79% |
 
 Searches Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-User, Sec-Fetch-Dest, Sec-CH-UA and Sec-CH-UA-Platform, in that order, repeated with equal frequency.
 
 
 ### Lookup Hit — Mixed Headers
 
-| Implementation                        | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
-| ------------------------------------- | --------------------- | -------- | ------------------ | ----- |
-| nginx (scalar) (prepared)             | 5.21 ±0.04            | 1.00×    | 191.94 M lookups/s | 1.10% |
-| nginx (native) (prepared)             | 6.44 ±0.06            | 1.24×    | 155.28 M lookups/s | 1.18% |
-| H2O (native) (prepared)               | 7.15 ±0.20            | 1.37×    | 139.86 M lookups/s | 1.87% |
-| H2O (scalar) (prepared)               | 7.80 ±0.14            | 1.50×    | 128.21 M lookups/s | 1.90% |
-| H2O (SSE4.2) (prepared)               | 7.82 ±0.21            | 1.50×    | 127.88 M lookups/s | 1.99% |
-| Actix Web (scalar) (prepared)         | 8.34 ±0.04            | 1.60×    | 119.90 M lookups/s | 0.72% |
-| Actix Web (native) (prepared)         | 8.42 ±0.04            | 1.62×    | 118.76 M lookups/s | 0.71% |
-| Actix Web (SSE4.2) (prepared)         | 9.05 ±0.10            | 1.74×    | 110.50 M lookups/s | 1.51% |
-| hwire + hwire_table (native) (string) | 18.09 ±0.10           | 3.47×    | 55.28 M lookups/s  | 0.76% |
-| H2O (SSE4.2) (string)                 | 20.23 ±0.26           | 3.88×    | 49.43 M lookups/s  | 1.80% |
-| nginx (native) (string)               | 21.77 ±0.18           | 4.18×    | 45.93 M lookups/s  | 1.13% |
-| nginx (scalar) (string)               | 21.85 ±0.21           | 4.19×    | 45.77 M lookups/s  | 1.38% |
-| H2O (scalar) (string)                 | 23.64 ±0.41           | 4.54×    | 42.30 M lookups/s  | 1.63% |
-| hwire + hwire_table (SSE2) (string)   | 23.73 ±0.17           | 4.55×    | 42.14 M lookups/s  | 1.01% |
-| hwire + hwire_table (SSE4.2) (string) | 23.75 ±0.25           | 4.56×    | 42.11 M lookups/s  | 1.46% |
-| H2O (native) (string)                 | 24.08 ±0.16           | 4.62×    | 41.53 M lookups/s  | 0.94% |
-| hwire + hwire_table (scalar) (string) | 24.41 ±0.40           | 4.69×    | 40.97 M lookups/s  | 1.81% |
-| Actix Web (scalar) (string)           | 35.39 ±0.24           | 6.79×    | 28.26 M lookups/s  | 0.97% |
-| Actix Web (SSE4.2) (string)           | 35.41 ±0.28           | 6.80×    | 28.24 M lookups/s  | 1.10% |
-| Actix Web (native) (string)           | 35.81 ±0.29           | 6.87×    | 27.93 M lookups/s  | 1.15% |
+| Implementation                          | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
+| --------------------------------------- | --------------------- | -------- | ------------------ | ----- |
+| nginx (scalar) (prepared)               | 5.95 ±0.30 †          | 1.00×    | 168.07 M lookups/s | 2.82% |
+| nginx (native) (prepared)               | 7.05 ±0.15            | 1.18×    | 141.84 M lookups/s | 1.79% |
+| H2O (native) (prepared)                 | 7.38 ±0.15            | 1.24×    | 135.50 M lookups/s | 1.90% |
+| H2O (scalar) (prepared)                 | 7.41 ±0.10            | 1.25×    | 134.95 M lookups/s | 1.81% |
+| H2O (SSE4.2) (prepared)                 | 7.89 ±0.12            | 1.33×    | 126.74 M lookups/s | 1.70% |
+| Actix Web (native) (prepared)           | 8.59 ±0.18            | 1.44×    | 116.41 M lookups/s | 1.95% |
+| Actix Web (scalar) (prepared)           | 8.67 ±0.20            | 1.46×    | 115.34 M lookups/s | 1.75% |
+| Actix Web (SSE4.2) (prepared)           | 9.20 ±0.05            | 1.55×    | 108.70 M lookups/s | 0.83% |
+| hwire + hwire_table (native) (prepared) | 12.94 ±0.29           | 2.17×    | 77.28 M lookups/s  | 1.87% |
+| hwire + hwire_table (SSE2) (prepared)   | 13.07 ±0.07           | 2.20×    | 76.51 M lookups/s  | 0.76% |
+| hwire + hwire_table (scalar) (prepared) | 13.13 ±0.31           | 2.21×    | 76.16 M lookups/s  | 1.76% |
+| hwire + hwire_table (SSE4.2) (prepared) | 14.79 ±0.35           | 2.49×    | 67.61 M lookups/s  | 1.92% |
+| hwire + hwire_table (native) (string)   | 18.49 ±0.12           | 3.11×    | 54.08 M lookups/s  | 0.88% |
+| H2O (SSE4.2) (string)                   | 20.05 ±0.34           | 3.37×    | 49.88 M lookups/s  | 1.83% |
+| nginx (scalar) (string)                 | 22.34 ±0.25           | 3.75×    | 44.76 M lookups/s  | 1.56% |
+| H2O (scalar) (string)                   | 22.53 ±0.13           | 3.79×    | 44.39 M lookups/s  | 0.78% |
+| nginx (native) (string)                 | 22.66 ±0.65           | 3.81×    | 44.13 M lookups/s  | 1.95% |
+| H2O (native) (string)                   | 23.15 ±0.74           | 3.89×    | 43.20 M lookups/s  | 1.82% |
+| hwire + hwire_table (SSE4.2) (string)   | 24.25 ±0.09           | 4.08×    | 41.24 M lookups/s  | 0.52% |
+| hwire + hwire_table (scalar) (string)   | 24.32 ±0.32           | 4.09×    | 41.12 M lookups/s  | 1.86% |
+| hwire + hwire_table (SSE2) (string)     | 24.68 ±0.98 †         | 4.15×    | 40.52 M lookups/s  | 2.26% |
+| Actix Web (SSE4.2) (string)             | 36.16 ±0.18           | 6.08×    | 27.65 M lookups/s  | 0.71% |
+| Actix Web (native) (string)             | 36.46 ±0.41           | 6.13×    | 27.43 M lookups/s  | 1.57% |
+| Actix Web (scalar) (string)             | 36.54 ±0.18           | 6.14×    | 27.37 M lookups/s  | 0.70% |
 
 Searches Host, Sec-Fetch-Site, Cookie, Sec-Fetch-Mode, Connection and Sec-CH-UA-Platform, in that order, repeated with equal frequency.
 
 
 ### Lookup Miss
 
-| Implementation                        | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
-| ------------------------------------- | --------------------- | -------- | ------------------ | ----- |
-| Actix Web (SSE4.2) (prepared)         | 4.92 ±0.10            | 1.00×    | 203.25 M lookups/s | 1.64% |
-| Actix Web (native) (prepared)         | 5.04 ±0.04            | 1.02×    | 198.41 M lookups/s | 0.99% |
-| Actix Web (scalar) (prepared)         | 5.61 ±0.33 †          | 1.14×    | 178.25 M lookups/s | 3.33% |
-| hwire + hwire_table (native) (string) | 7.68 ±0.03            | 1.56×    | 130.21 M lookups/s | 0.52% |
-| hwire + hwire_table (SSE2) (string)   | 14.20 ±0.14           | 2.89×    | 70.42 M lookups/s  | 1.33% |
-| hwire + hwire_table (SSE4.2) (string) | 14.39 ±0.26           | 2.92×    | 69.49 M lookups/s  | 1.68% |
-| H2O (SSE4.2) (prepared)               | 14.75 ±0.95 †         | 3.00×    | 67.80 M lookups/s  | 3.66% |
-| hwire + hwire_table (scalar) (string) | 15.31 ±0.18           | 3.11×    | 65.32 M lookups/s  | 1.64% |
-| H2O (scalar) (prepared)               | 15.43 ±0.21           | 3.14×    | 64.81 M lookups/s  | 1.49% |
-| H2O (native) (prepared)               | 15.49 ±0.18           | 3.15×    | 64.56 M lookups/s  | 1.64% |
-| nginx (scalar) (prepared)             | 18.08 ±0.67 †         | 3.67×    | 55.31 M lookups/s  | 2.09% |
-| nginx (native) (prepared)             | 21.47 ±0.38           | 4.36×    | 46.58 M lookups/s  | 1.93% |
-| nginx (native) (string)               | 27.11 ±0.21           | 5.51×    | 36.89 M lookups/s  | 1.07% |
-| H2O (SSE4.2) (string)                 | 28.65 ±0.22           | 5.82×    | 34.90 M lookups/s  | 1.09% |
-| H2O (scalar) (string)                 | 31.74 ±0.28           | 6.45×    | 31.51 M lookups/s  | 1.23% |
-| nginx (scalar) (string)               | 31.87 ±0.32           | 6.48×    | 31.38 M lookups/s  | 1.41% |
-| H2O (native) (string)                 | 34.16 ±0.21           | 6.94×    | 29.27 M lookups/s  | 0.88% |
-| Actix Web (SSE4.2) (string)           | 43.13 ±1.12           | 8.77×    | 23.19 M lookups/s  | 1.78% |
-| Actix Web (native) (string)           | 44.74 ±0.30           | 9.09×    | 22.35 M lookups/s  | 0.93% |
-| Actix Web (scalar) (string)           | 44.85 ±0.61           | 9.12×    | 22.30 M lookups/s  | 1.50% |
+| Implementation                          | Mean ± SD (ns/lookup) | Relative | Throughput         | RCIW  |
+| --------------------------------------- | --------------------- | -------- | ------------------ | ----- |
+| hwire + hwire_table (SSE4.2) (prepared) | 4.64 ±0.06            | 1.00×    | 215.52 M lookups/s | 1.89% |
+| hwire + hwire_table (native) (prepared) | 4.66 ±0.04            | 1.00×    | 214.59 M lookups/s | 1.14% |
+| hwire + hwire_table (scalar) (prepared) | 4.78 ±0.14            | 1.03×    | 209.21 M lookups/s | 1.85% |
+| hwire + hwire_table (SSE2) (prepared)   | 4.82 ±0.05            | 1.04×    | 207.47 M lookups/s | 1.47% |
+| Actix Web (SSE4.2) (prepared)           | 5.11 ±0.06            | 1.10×    | 195.69 M lookups/s | 1.50% |
+| Actix Web (scalar) (prepared)           | 5.32 ±0.03            | 1.15×    | 187.97 M lookups/s | 0.88% |
+| Actix Web (native) (prepared)           | 5.97 ±0.03            | 1.29×    | 167.50 M lookups/s | 0.74% |
+| hwire + hwire_table (native) (string)   | 7.99 ±0.22            | 1.72×    | 125.16 M lookups/s | 1.87% |
+| hwire + hwire_table (SSE2) (string)     | 14.56 ±0.04           | 3.14×    | 68.68 M lookups/s  | 0.42% |
+| hwire + hwire_table (SSE4.2) (string)   | 14.57 ±0.06           | 3.14×    | 68.63 M lookups/s  | 0.55% |
+| hwire + hwire_table (scalar) (string)   | 14.62 ±0.09           | 3.15×    | 68.40 M lookups/s  | 0.85% |
+| H2O (scalar) (prepared)                 | 14.67 ±0.31           | 3.16×    | 68.17 M lookups/s  | 1.95% |
+| H2O (native) (prepared)                 | 14.96 ±0.54 †         | 3.22×    | 66.84 M lookups/s  | 2.03% |
+| H2O (SSE4.2) (prepared)                 | 15.02 ±0.82 †         | 3.24×    | 66.58 M lookups/s  | 3.09% |
+| nginx (scalar) (prepared)               | 16.51 ±0.34           | 3.56×    | 60.57 M lookups/s  | 1.90% |
+| nginx (native) (prepared)               | 22.21 ±0.14           | 4.79×    | 45.02 M lookups/s  | 0.85% |
+| H2O (SSE4.2) (string)                   | 27.79 ±0.37           | 5.99×    | 35.98 M lookups/s  | 1.85% |
+| nginx (native) (string)                 | 28.05 ±0.25           | 6.05×    | 35.65 M lookups/s  | 1.26% |
+| H2O (scalar) (string)                   | 30.71 ±0.55           | 6.62×    | 32.56 M lookups/s  | 1.65% |
+| nginx (scalar) (string)                 | 31.57 ±0.30           | 6.80×    | 31.68 M lookups/s  | 1.35% |
+| H2O (native) (string)                   | 33.86 ±0.31           | 7.30×    | 29.53 M lookups/s  | 1.29% |
+| Actix Web (native) (string)             | 45.34 ±0.60           | 9.77×    | 22.06 M lookups/s  | 1.85% |
+| Actix Web (SSE4.2) (string)             | 45.86 ±0.41           | 9.88×    | 21.81 M lookups/s  | 1.26% |
+| Actix Web (scalar) (string)             | 46.28 ±0.19           | 9.97×    | 21.61 M lookups/s  | 0.59% |
 
 Searches Hots, Accpet, Cooxie, User-Agend, Sec-CH-UA-Platforn and Referef, in that order, repeated with equal frequency.
 
@@ -703,117 +721,133 @@ Totals use the displayed means: `Parse + Post-process mean + Q × lookup mean`. 
 
 ### Parse + Post-process + Lookup Hit — Known Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 500.00                            | 1.00×    | 16.82 ±0.16               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 658.47                            | 1.32×    | 21.34 ±0.18               | No crossover             |
-| H2O (native) (prepared)               | 754.99                            | 1.51×    | 4.33 ±0.12                | 22                       |
-| hwire + hwire_table (SSE2) (string)   | 762.00                            | 1.52×    | 21.42 ±0.13               | No crossover             |
-| H2O (native) (string) †               | 765.65                            | 1.53×    | 14.99 ±0.59               | 147                      |
-| H2O (SSE4.2) (prepared)               | 840.33                            | 1.68×    | 6.05 ±0.17                | 33                       |
-| H2O (SSE4.2) (string) †               | 851.70                            | 1.70×    | 17.42 ±0.89               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 910.95                            | 1.82×    | 21.96 ±0.18               | No crossover             |
-| H2O (scalar) (prepared) †             | 1024.34                           | 2.05×    | 4.96 ±0.27                | 46                       |
-| H2O (scalar) (string)                 | 1036.87                           | 2.07×    | 17.49 ±0.40               | No crossover             |
-| nginx (scalar) (prepared)             | 1140.79                           | 2.28×    | 2.61 ±0.02                | 47                       |
-| nginx (scalar) (string)               | 1153.64                           | 2.31×    | 15.46 ±0.14               | 482                      |
-| nginx (native) (prepared)             | 1213.65                           | 2.43×    | 2.63 ±0.04                | 52                       |
-| nginx (native) (string)               | 1226.55                           | 2.45×    | 15.53 ±0.16               | 565                      |
-| Actix Web (native) (prepared)         | 1409.61                           | 2.82×    | 6.42 ±0.03                | 89                       |
-| Actix Web (native) (string)           | 1423.51                           | 2.85×    | 20.32 ±0.14               | No crossover             |
-| Actix Web (scalar) (prepared)         | 1484.52                           | 2.97×    | 6.48 ±0.03                | 97                       |
-| Actix Web (scalar) (string)           | 1499.24                           | 3.00×    | 21.20 ±0.07               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 1534.33                           | 3.07×    | 6.48 ±0.05                | 102                      |
-| Actix Web (SSE4.2) (string)           | 1549.12                           | 3.10×    | 21.27 ±0.13               | No crossover             |
+| Implementation                            | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| ----------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared)   | 466.01                            | 1.00×    | 11.77 ±0.05               | Baseline                 |
+| hwire + hwire_table (native) (string)     | 471.51                            | 1.01×    | 17.27 ±0.21               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) † | 681.07                            | 1.46×    | 13.37 ±0.50               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)     | 689.60                            | 1.48×    | 21.90 ±0.12               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)     | 732.71                            | 1.57×    | 11.90 ±0.11               | No crossover             |
+| hwire + hwire_table (SSE2) (string)       | 742.70                            | 1.59×    | 21.89 ±0.25               | No crossover             |
+| H2O (native) (prepared)                   | 825.39                            | 1.77×    | 4.48 ±0.07                | 51                       |
+| H2O (native) (string)                     | 835.72                            | 1.79×    | 14.81 ±0.13               | No crossover             |
+| H2O (SSE4.2) (prepared)                   | 845.35                            | 1.81×    | 5.99 ±0.14                | 67                       |
+| H2O (SSE4.2) (string)                     | 856.06                            | 1.84×    | 16.70 ±0.23               | No crossover             |
+| hwire + hwire_table (scalar) (prepared)   | 918.20                            | 1.97×    | 11.96 ±0.07               | No crossover             |
+| hwire + hwire_table (scalar) (string)     | 928.13                            | 1.99×    | 21.89 ±0.15               | No crossover             |
+| H2O (scalar) (prepared)                   | 1046.43                           | 2.25×    | 5.45 ±0.05                | 93                       |
+| H2O (scalar) (string)                     | 1058.39                           | 2.27×    | 17.41 ±0.57               | No crossover             |
+| nginx (scalar) (prepared)                 | 1155.91                           | 2.48×    | 2.67 ±0.02                | 77                       |
+| nginx (scalar) (string)                   | 1169.19                           | 2.51×    | 15.95 ±0.09               | No crossover             |
+| nginx (native) (prepared)                 | 1268.19                           | 2.72×    | 2.69 ±0.04                | 90                       |
+| nginx (native) (string) †                 | 1282.20                           | 2.75×    | 16.70 ±2.27               | No crossover             |
+| Actix Web (native) (prepared)             | 1391.21                           | 2.99×    | 6.58 ±0.08                | 180                      |
+| Actix Web (native) (string)               | 1405.59                           | 3.02×    | 20.96 ±0.09               | No crossover             |
+| Actix Web (scalar) (prepared)             | 1457.41                           | 3.13×    | 6.73 ±0.03                | 198                      |
+| Actix Web (scalar) (string)               | 1472.47                           | 3.16×    | 21.79 ±0.06               | No crossover             |
+| Actix Web (SSE4.2) (prepared) †           | 1618.92                           | 3.47×    | 6.63 ±0.02                | 226                      |
+| Actix Web (SSE4.2) (string) †             | 1634.19                           | 3.51×    | 21.90 ±0.05               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### Parse + Post-process + Lookup Hit — Unknown Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 502.69                            | 1.00×    | 19.51 ±0.13               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 662.96                            | 1.32×    | 25.83 ±0.16               | No crossover             |
-| H2O (native) (prepared)               | 763.64                            | 1.52×    | 12.98 ±0.25               | 41                       |
-| hwire + hwire_table (SSE2) (string)   | 766.40                            | 1.52×    | 25.82 ±0.14               | No crossover             |
-| H2O (native) (string)                 | 778.40                            | 1.55×    | 27.74 ±0.28               | No crossover             |
-| H2O (SSE4.2) (prepared)               | 847.56                            | 1.69×    | 13.28 ±0.18               | 57                       |
-| H2O (SSE4.2) (string)                 | 859.59                            | 1.71×    | 25.31 ±0.24               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 915.56                            | 1.82×    | 26.57 ±0.26               | No crossover             |
-| H2O (scalar) (prepared)               | 1032.69                           | 2.05×    | 13.31 ±0.34               | 87                       |
-| H2O (scalar) (string)                 | 1049.37                           | 2.09×    | 29.99 ±0.42               | No crossover             |
-| nginx (scalar) (prepared)             | 1150.23                           | 2.29×    | 12.05 ±0.15               | 88                       |
-| nginx (scalar) (string)               | 1166.39                           | 2.32×    | 28.21 ±0.21               | No crossover             |
-| nginx (native) (prepared)             | 1223.91                           | 2.43×    | 12.89 ±0.10               | 110                      |
-| nginx (native) (string)               | 1239.27                           | 2.47×    | 28.25 ±0.21               | No crossover             |
-| Actix Web (native) (prepared)         | 1413.02                           | 2.81×    | 9.83 ±0.14                | 96                       |
-| Actix Web (native) (string)           | 1455.28                           | 2.89×    | 52.09 ±0.24               | No crossover             |
-| Actix Web (scalar) (prepared)         | 1487.90                           | 2.96×    | 9.86 ±0.05                | 104                      |
-| Actix Web (scalar) (string)           | 1531.00                           | 3.05×    | 52.96 ±0.39               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 1537.72                           | 3.06×    | 9.87 ±0.05                | 109                      |
-| Actix Web (SSE4.2) (string)           | 1581.26                           | 3.15×    | 53.41 ±0.44               | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 468.14                            | 1.00×    | 13.90 ±0.07               | Baseline                 |
+| hwire + hwire_table (native) (string)   | 474.30                            | 1.01×    | 20.06 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 683.52                            | 1.46×    | 15.82 ±0.30               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)   | 694.22                            | 1.48×    | 26.52 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared) † | 735.52                            | 1.57×    | 14.71 ±1.62               | No crossover             |
+| hwire + hwire_table (SSE2) (string)     | 747.22                            | 1.60×    | 26.41 ±0.08               | No crossover             |
+| H2O (native) (prepared)                 | 833.69                            | 1.78×    | 12.78 ±0.29               | 328                      |
+| H2O (native) (string)                   | 850.38                            | 1.82×    | 29.47 ±0.31               | No crossover             |
+| H2O (SSE4.2) (prepared)                 | 852.26                            | 1.82×    | 12.90 ±0.44               | 386                      |
+| H2O (SSE4.2) (string)                   | 862.80                            | 1.84×    | 23.44 ±0.19               | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 920.50                            | 1.97×    | 14.26 ±0.30               | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 932.72                            | 1.99×    | 26.48 ±0.46               | No crossover             |
+| H2O (scalar) (prepared)                 | 1053.46                           | 2.25×    | 12.48 ±0.09               | 414                      |
+| H2O (scalar) (string) †                 | 1068.45                           | 2.28×    | 27.47 ±1.23               | No crossover             |
+| nginx (scalar) (prepared) †             | 1164.90                           | 2.49×    | 11.66 ±0.44               | 313                      |
+| nginx (scalar) (string)                 | 1182.29                           | 2.53×    | 29.05 ±0.62               | No crossover             |
+| nginx (native) (prepared)               | 1278.71                           | 2.73×    | 13.21 ±0.09               | 1176                     |
+| nginx (native) (string)                 | 1294.49                           | 2.77×    | 28.99 ±0.51               | No crossover             |
+| Actix Web (native) (prepared)           | 1394.56                           | 2.98×    | 9.93 ±0.04                | 235                      |
+| Actix Web (native) (string)             | 1438.01                           | 3.07×    | 53.38 ±0.71               | No crossover             |
+| Actix Web (scalar) (prepared)           | 1460.82                           | 3.12×    | 10.14 ±0.17               | 266                      |
+| Actix Web (scalar) (string)             | 1504.70                           | 3.21×    | 54.02 ±0.17               | No crossover             |
+| Actix Web (SSE4.2) (prepared) †         | 1622.34                           | 3.47×    | 10.05 ±0.05               | 301                      |
+| Actix Web (SSE4.2) (string) †           | 1666.46                           | 3.56×    | 54.17 ±0.31               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### Parse + Post-process + Lookup Hit — Mixed Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 501.27                            | 1.00×    | 18.09 ±0.10               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 660.88                            | 1.32×    | 23.75 ±0.25               | No crossover             |
-| H2O (native) (prepared)               | 757.81                            | 1.51×    | 7.15 ±0.20                | 25                       |
-| hwire + hwire_table (SSE2) (string)   | 764.31                            | 1.52×    | 23.73 ±0.17               | No crossover             |
-| H2O (native) (string)                 | 774.74                            | 1.55×    | 24.08 ±0.16               | No crossover             |
-| H2O (SSE4.2) (prepared)               | 842.10                            | 1.68×    | 7.82 ±0.21                | 35                       |
-| H2O (SSE4.2) (string)                 | 854.51                            | 1.70×    | 20.23 ±0.26               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 913.40                            | 1.82×    | 24.41 ±0.40               | No crossover             |
-| H2O (scalar) (prepared)               | 1027.18                           | 2.05×    | 7.80 ±0.14                | 53                       |
-| H2O (scalar) (string)                 | 1043.02                           | 2.08×    | 23.64 ±0.41               | No crossover             |
-| nginx (scalar) (prepared)             | 1143.39                           | 2.28×    | 5.21 ±0.04                | 51                       |
-| nginx (scalar) (string)               | 1160.03                           | 2.31×    | 21.85 ±0.21               | No crossover             |
-| nginx (native) (prepared)             | 1217.46                           | 2.43×    | 6.44 ±0.06                | 63                       |
-| nginx (native) (string)               | 1232.79                           | 2.46×    | 21.77 ±0.18               | No crossover             |
-| Actix Web (native) (prepared)         | 1411.61                           | 2.82×    | 8.42 ±0.04                | 96                       |
-| Actix Web (native) (string)           | 1439.00                           | 2.87×    | 35.81 ±0.29               | No crossover             |
-| Actix Web (scalar) (prepared)         | 1486.38                           | 2.97×    | 8.34 ±0.04                | 103                      |
-| Actix Web (scalar) (string)           | 1513.43                           | 3.02×    | 35.39 ±0.24               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 1536.90                           | 3.07×    | 9.05 ±0.10                | 116                      |
-| Actix Web (SSE4.2) (string)           | 1563.26                           | 3.12×    | 35.41 ±0.28               | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 467.18                            | 1.00×    | 12.94 ±0.29               | Baseline                 |
+| hwire + hwire_table (native) (string)   | 472.73                            | 1.01×    | 18.49 ±0.12               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 682.49                            | 1.46×    | 14.79 ±0.35               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)   | 691.95                            | 1.48×    | 24.25 ±0.09               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)   | 733.88                            | 1.57×    | 13.07 ±0.07               | No crossover             |
+| hwire + hwire_table (SSE2) (string) †   | 745.49                            | 1.60×    | 24.68 ±0.98               | No crossover             |
+| H2O (native) (prepared)                 | 828.29                            | 1.77×    | 7.38 ±0.15                | 66                       |
+| H2O (native) (string)                   | 844.06                            | 1.81×    | 23.15 ±0.74               | No crossover             |
+| H2O (SSE4.2) (prepared)                 | 847.25                            | 1.81×    | 7.89 ±0.12                | 77                       |
+| H2O (SSE4.2) (string)                   | 859.41                            | 1.84×    | 20.05 ±0.34               | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 919.37                            | 1.97×    | 13.13 ±0.31               | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 930.56                            | 1.99×    | 24.32 ±0.32               | No crossover             |
+| H2O (scalar) (prepared)                 | 1048.39                           | 2.24×    | 7.41 ±0.10                | 107                      |
+| H2O (scalar) (string)                   | 1063.51                           | 2.28×    | 22.53 ±0.13               | No crossover             |
+| nginx (scalar) (prepared) †             | 1159.19                           | 2.48×    | 5.95 ±0.30                | 101                      |
+| nginx (scalar) (string)                 | 1175.58                           | 2.52×    | 22.34 ±0.25               | No crossover             |
+| nginx (native) (prepared)               | 1272.55                           | 2.72×    | 7.05 ±0.15                | 138                      |
+| nginx (native) (string)                 | 1288.16                           | 2.76×    | 22.66 ±0.65               | No crossover             |
+| Actix Web (native) (prepared)           | 1393.22                           | 2.98×    | 8.59 ±0.18                | 214                      |
+| Actix Web (native) (string)             | 1421.09                           | 3.04×    | 36.46 ±0.41               | No crossover             |
+| Actix Web (scalar) (prepared)           | 1459.35                           | 3.12×    | 8.67 ±0.20                | 234                      |
+| Actix Web (scalar) (string)             | 1487.22                           | 3.18×    | 36.54 ±0.18               | No crossover             |
+| Actix Web (SSE4.2) (prepared) †         | 1621.49                           | 3.47×    | 9.20 ±0.05                | 310                      |
+| Actix Web (SSE4.2) (string) †           | 1648.45                           | 3.53×    | 36.16 ±0.18               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### Parse + Post-process + Lookup Miss (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Miss (ns) | Relative | Miss Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | ---------------------------------- | -------- | -------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 490.86                             | 1.00×    | 7.68 ±0.03                 | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 651.52                             | 1.33×    | 14.39 ±0.26                | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 754.78                             | 1.54×    | 14.20 ±0.14                | No crossover             |
-| H2O (native) (prepared)               | 766.15                             | 1.56×    | 15.49 ±0.18                | No crossover             |
-| H2O (native) (string)                 | 784.82                             | 1.60×    | 34.16 ±0.21                | No crossover             |
-| H2O (SSE4.2) (prepared) †             | 849.03                             | 1.73×    | 14.75 ±0.95                | No crossover             |
-| H2O (SSE4.2) (string)                 | 862.93                             | 1.76×    | 28.65 ±0.22                | No crossover             |
-| hwire + hwire_table (scalar) (string) | 904.30                             | 1.84×    | 15.31 ±0.18                | No crossover             |
-| H2O (scalar) (prepared)               | 1034.81                            | 2.11×    | 15.43 ±0.21                | No crossover             |
-| H2O (scalar) (string)                 | 1051.12                            | 2.14×    | 31.74 ±0.28                | No crossover             |
-| nginx (scalar) (prepared) †           | 1156.26                            | 2.36×    | 18.08 ±0.67                | No crossover             |
-| nginx (scalar) (string)               | 1170.05                            | 2.38×    | 31.87 ±0.32                | No crossover             |
-| nginx (native) (prepared)             | 1232.49                            | 2.51×    | 21.47 ±0.38                | No crossover             |
-| nginx (native) (string)               | 1238.13                            | 2.52×    | 27.11 ±0.21                | No crossover             |
-| Actix Web (native) (prepared)         | 1408.23                            | 2.87×    | 5.04 ±0.04                 | 349                      |
-| Actix Web (native) (string)           | 1447.93                            | 2.95×    | 44.74 ±0.30                | No crossover             |
-| Actix Web (scalar) (prepared) †       | 1483.65                            | 3.02×    | 5.61 ±0.33                 | 481                      |
-| Actix Web (scalar) (string)           | 1522.89                            | 3.10×    | 44.85 ±0.61                | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 1532.77                            | 3.12×    | 4.92 ±0.10                 | 379                      |
-| Actix Web (SSE4.2) (string)           | 1570.98                            | 3.20×    | 43.13 ±1.12                | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Miss (ns) | Relative | Miss Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | ---------------------------------- | -------- | -------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 458.90                             | 1.00×    | 4.66 ±0.04                 | Baseline                 |
+| hwire + hwire_table (native) (string)   | 462.23                             | 1.01×    | 7.99 ±0.22                 | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 672.34                             | 1.47×    | 4.64 ±0.06                 | 10674                    |
+| hwire + hwire_table (SSE4.2) (string)   | 682.27                             | 1.49×    | 14.57 ±0.06                | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)   | 725.63                             | 1.58×    | 4.82 ±0.05                 | No crossover             |
+| hwire + hwire_table (SSE2) (string)     | 735.37                             | 1.60×    | 14.56 ±0.04                | No crossover             |
+| H2O (native) (prepared) †               | 835.87                             | 1.82×    | 14.96 ±0.54                | No crossover             |
+| H2O (SSE4.2) (prepared) †               | 854.38                             | 1.86×    | 15.02 ±0.82                | No crossover             |
+| H2O (native) (string)                   | 854.77                             | 1.86×    | 33.86 ±0.31                | No crossover             |
+| H2O (SSE4.2) (string)                   | 867.15                             | 1.89×    | 27.79 ±0.37                | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 911.02                             | 1.99×    | 4.78 ±0.14                 | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 920.86                             | 2.01×    | 14.62 ±0.09                | No crossover             |
+| H2O (scalar) (prepared)                 | 1055.65                            | 2.30×    | 14.67 ±0.31                | No crossover             |
+| H2O (scalar) (string)                   | 1071.69                            | 2.34×    | 30.71 ±0.55                | No crossover             |
+| nginx (scalar) (prepared)               | 1169.75                            | 2.55×    | 16.51 ±0.34                | No crossover             |
+| nginx (scalar) (string)                 | 1184.81                            | 2.58×    | 31.57 ±0.30                | No crossover             |
+| nginx (native) (prepared)               | 1287.71                            | 2.81×    | 22.21 ±0.14                | No crossover             |
+| nginx (native) (string)                 | 1293.55                            | 2.82×    | 28.05 ±0.25                | No crossover             |
+| Actix Web (native) (prepared)           | 1390.60                            | 3.03×    | 5.97 ±0.03                 | No crossover             |
+| Actix Web (native) (string)             | 1429.97                            | 3.12×    | 45.34 ±0.60                | No crossover             |
+| Actix Web (scalar) (prepared)           | 1456.00                            | 3.17×    | 5.32 ±0.03                 | No crossover             |
+| Actix Web (scalar) (string)             | 1496.96                            | 3.26×    | 46.28 ±0.19                | No crossover             |
+| Actix Web (SSE4.2) (prepared) †         | 1617.40                            | 3.52×    | 5.11 ±0.06                 | No crossover             |
+| Actix Web (SSE4.2) (string) †           | 1658.15                            | 3.61×    | 45.86 ±0.41                | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
@@ -867,18 +901,18 @@ Parse + Post-process includes initialization, HTTP parsing and native header sto
 
 | Implementation               | Mean ± SD (ns/request) | Relative | Throughput   | RCIW  |
 | ---------------------------- | ---------------------- | -------- | ------------ | ----- |
-| hwire + hwire_table (native) | 744.61 ±17.10          | 1.00×    | 1.34 M req/s | 1.88% |
-| hwire + hwire_table (SSE4.2) | 873.35 ±7.91           | 1.17×    | 1.15 M req/s | 1.27% |
-| hwire + hwire_table (SSE2)   | 981.05 ±10.73          | 1.32×    | 1.02 M req/s | 1.53% |
-| H2O (native)                 | 1010.44 ±7.99          | 1.36×    | 0.99 M req/s | 1.11% |
-| H2O (SSE4.2)                 | 1103.99 ±21.86         | 1.48×    | 0.91 M req/s | 1.84% |
-| Actix Web (native)           | 1884.76 ±14.63         | 2.53×    | 0.53 M req/s | 1.09% |
-| H2O (scalar)                 | 1929.03 ±23.77         | 2.59×    | 0.52 M req/s | 1.72% |
-| hwire + hwire_table (scalar) | 1945.85 ±10.29         | 2.61×    | 0.51 M req/s | 0.74% |
-| Actix Web (scalar)           | 1982.31 ±18.48         | 2.66×    | 0.50 M req/s | 1.30% |
-| Actix Web (SSE4.2)           | 2470.01 ±27.95         | 3.32×    | 0.40 M req/s | 1.58% |
-| nginx (scalar)               | 2701.89 ±14.81         | 3.63×    | 0.37 M req/s | 0.77% |
-| nginx (native)               | 2777.44 ±27.65         | 3.73×    | 0.36 M req/s | 1.39% |
+| hwire + hwire_table (native) | 685.76 ±12.37          | 1.00×    | 1.46 M req/s | 1.97% |
+| hwire + hwire_table (SSE4.2) | 910.18 ±3.63           | 1.33×    | 1.10 M req/s | 0.56% |
+| hwire + hwire_table (SSE2)   | 938.97 ±13.41          | 1.37×    | 1.06 M req/s | 1.56% |
+| H2O (native)                 | 1077.74 ±19.22         | 1.57×    | 0.93 M req/s | 1.95% |
+| H2O (SSE4.2)                 | 1088.86 ±16.41         | 1.59×    | 0.92 M req/s | 1.65% |
+| Actix Web (native)           | 1886.78 ±15.03         | 2.75×    | 0.53 M req/s | 1.11% |
+| Actix Web (scalar)           | 1969.60 ±5.80          | 2.87×    | 0.51 M req/s | 0.41% |
+| hwire + hwire_table (scalar) | 1971.23 ±28.16         | 2.87×    | 0.51 M req/s | 2.00% |
+| H2O (scalar)                 | 1973.17 ±24.74         | 2.88×    | 0.51 M req/s | 1.75% |
+| Actix Web (SSE4.2)           | 2462.13 ±14.66         | 3.59×    | 0.41 M req/s | 0.83% |
+| nginx (scalar)               | 2770.69 ±13.93         | 4.04×    | 0.36 M req/s | 0.70% |
+| nginx (native)               | 2829.14 ±11.10         | 4.13×    | 0.35 M req/s | 0.55% |
 
 
 ### Incomplete-input handling
@@ -905,36 +939,36 @@ The same 4201-byte request is exposed in two calls, first through byte 2100 (50%
 
 | Implementation               | Mean ± SD (ns/request) | Relative | Vs complete input | RCIW  |
 | ---------------------------- | ---------------------- | -------- | ----------------- | ----- |
-| hwire + hwire_table (native) | 1244.32 ±6.30          | 1.00×    | 1.67×             | 0.71% |
-| hwire + hwire_table (SSE4.2) | 1459.78 ±12.08         | 1.17×    | 1.67×             | 1.16% |
-| hwire + hwire_table (SSE2)   | 1623.92 ±12.03         | 1.31×    | 1.66×             | 1.04% |
-| Actix Web (native)           | 2345.45 ±17.45         | 1.88×    | 1.24×             | 1.04% |
-| H2O (native)                 | 2363.77 ±12.42         | 1.90×    | 2.34×             | 0.73% |
-| H2O (SSE4.2)                 | 2404.16 ±14.73         | 1.93×    | 2.18×             | 0.86% |
-| Actix Web (scalar)           | 2440.54 ±16.47         | 1.96×    | 1.23×             | 0.94% |
-| nginx (scalar)               | 2746.03 ±15.98         | 2.21×    | 1.02×             | 0.81% |
-| nginx (native)               | 2812.45 ±18.09         | 2.26×    | 1.01×             | 0.90% |
-| hwire + hwire_table (scalar) | 3050.02 ±13.66         | 2.45×    | 1.57×             | 0.63% |
-| Actix Web (SSE4.2)           | 3142.11 ±22.78         | 2.53×    | 1.27×             | 1.01% |
-| H2O (scalar)                 | 3700.77 ±36.41         | 2.97×    | 1.92×             | 1.38% |
+| hwire + hwire_table (native) | 1120.52 ±6.39          | 1.00×    | 1.63×             | 0.80% |
+| hwire + hwire_table (SSE4.2) | 1496.01 ±4.14          | 1.34×    | 1.64×             | 0.39% |
+| hwire + hwire_table (SSE2)   | 1564.64 ±7.95          | 1.40×    | 1.67×             | 0.71% |
+| Actix Web (native)           | 2363.23 ±32.26         | 2.11×    | 1.25×             | 1.91% |
+| H2O (native)                 | 2427.43 ±39.00         | 2.17×    | 2.25×             | 1.76% |
+| H2O (SSE4.2)                 | 2447.80 ±30.98         | 2.18×    | 2.25×             | 1.77% |
+| Actix Web (scalar)           | 2456.20 ±37.88         | 2.19×    | 1.25×             | 1.69% |
+| nginx (native)               | 2862.47 ±12.71         | 2.55×    | 1.01×             | 0.62% |
+| hwire + hwire_table (scalar) | 3073.43 ±18.68         | 2.74×    | 1.56×             | 0.85% |
+| Actix Web (SSE4.2)           | 3276.97 ±165.60 †      | 2.92×    | 1.33×             | 2.87% |
+| nginx (scalar)               | 3617.84 ±253.35 †      | 3.23×    | 1.31×             | 3.97% |
+| H2O (scalar)                 | 3736.89 ±19.11         | 3.33×    | 1.89×             | 0.72% |
 
 
 ### Split at 90% — Parse + Post-process
 
 | Implementation               | Mean ± SD (ns/request) | Relative | Vs complete input | RCIW  |
 | ---------------------------- | ---------------------- | -------- | ----------------- | ----- |
-| hwire + hwire_table (native) | 1390.34 ±4.91          | 1.00×    | 1.87×             | 0.49% |
-| hwire + hwire_table (SSE4.2) | 1592.17 ±11.01         | 1.15×    | 1.82×             | 0.97% |
-| H2O (native)                 | 1675.61 ±12.48         | 1.21×    | 1.66×             | 1.04% |
-| H2O (SSE4.2)                 | 1708.37 ±15.32         | 1.23×    | 1.55×             | 1.25% |
-| hwire + hwire_table (SSE2)   | 1761.88 ±14.14         | 1.27×    | 1.80×             | 1.12% |
-| Actix Web (native)           | 2604.67 ±77.52         | 1.87×    | 1.38×             | 1.78% |
-| Actix Web (scalar)           | 2684.09 ±18.73         | 1.93×    | 1.35×             | 0.98% |
-| nginx (scalar)               | 2751.97 ±19.37         | 1.98×    | 1.02×             | 0.98% |
-| nginx (native)               | 2816.88 ±18.81         | 2.03×    | 1.01×             | 0.93% |
-| H2O (scalar)                 | 3344.74 ±19.36         | 2.41×    | 1.73×             | 0.81% |
-| hwire + hwire_table (scalar) | 3606.07 ±11.46         | 2.59×    | 1.85×             | 0.44% |
-| Actix Web (SSE4.2)           | 3630.75 ±43.68         | 2.61×    | 1.47×             | 1.68% |
+| hwire + hwire_table (native) | 1240.60 ±4.83          | 1.00×    | 1.81×             | 0.54% |
+| hwire + hwire_table (SSE4.2) | 1627.34 ±6.38          | 1.31×    | 1.79×             | 0.55% |
+| hwire + hwire_table (SSE2)   | 1700.84 ±35.59         | 1.37×    | 1.81×             | 1.72% |
+| H2O (native)                 | 1724.23 ±29.50         | 1.39×    | 1.60×             | 1.87% |
+| H2O (SSE4.2)                 | 1758.52 ±51.25         | 1.42×    | 1.62×             | 1.99% |
+| Actix Web (native)           | 2624.60 ±35.26         | 2.12×    | 1.39×             | 1.47% |
+| Actix Web (scalar)           | 2769.35 ±276.11 †      | 2.23×    | 1.41×             | 5.65% |
+| nginx (native)               | 2862.81 ±11.34         | 2.31×    | 1.01×             | 0.55% |
+| H2O (scalar)                 | 3381.55 ±16.39         | 2.73×    | 1.71×             | 0.68% |
+| hwire + hwire_table (scalar) | 3637.57 ±20.10         | 2.93×    | 1.85×             | 0.77% |
+| Actix Web (SSE4.2)           | 3654.64 ±17.25         | 2.95×    | 1.48×             | 0.66% |
+| nginx (scalar)               | 3715.16 ±40.13         | 2.99×    | 1.34×             | 1.51% |
 
 
 ### First Header Lookup Cost and Break-even — 50% split
@@ -948,117 +982,133 @@ Totals use the displayed means: `Parse + Post-process mean + Q × lookup mean`. 
 
 ### 50% split — Parse + Post-process + Lookup Hit — Known Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1261.21                           | 1.00×    | 16.89 ±0.07               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1481.33                           | 1.17×    | 21.55 ±0.24               | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1645.47                           | 1.30×    | 21.55 ±0.53               | No crossover             |
-| Actix Web (native) (prepared)         | 2351.87                           | 1.86×    | 6.42 ±0.03                | 106                      |
-| Actix Web (native) (string)           | 2366.12                           | 1.88×    | 20.67 ±0.38               | No crossover             |
-| H2O (native) (prepared) †             | 2368.50                           | 1.88×    | 4.73 ±0.19                | 93                       |
-| H2O (native) (string)                 | 2378.55                           | 1.89×    | 14.78 ±0.25               | 531                      |
-| H2O (SSE4.2) (prepared)               | 2410.20                           | 1.91×    | 6.04 ±0.07                | 107                      |
-| H2O (SSE4.2) (string)                 | 2420.49                           | 1.92×    | 16.33 ±0.17               | 2072                     |
-| Actix Web (scalar) (prepared)         | 2447.07                           | 1.94×    | 6.53 ±0.03                | 116                      |
-| Actix Web (scalar) (string)           | 2461.90                           | 1.95×    | 21.36 ±0.09               | No crossover             |
-| nginx (scalar) (prepared)             | 2748.64                           | 2.18×    | 2.61 ±0.01                | 106                      |
-| nginx (scalar) (string)               | 2761.62                           | 2.19×    | 15.59 ±0.19               | 1156                     |
-| nginx (native) (prepared)             | 2815.06                           | 2.23×    | 2.61 ±0.01                | 110                      |
-| nginx (native) (string)               | 2828.01                           | 2.24×    | 15.56 ±0.11               | 1180                     |
-| hwire + hwire_table (scalar) (string) | 3072.17                           | 2.44×    | 22.15 ±0.27               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3148.63                           | 2.50×    | 6.52 ±0.04                | 184                      |
-| Actix Web (SSE4.2) (string)           | 3163.62                           | 2.51×    | 21.51 ±0.21               | No crossover             |
-| H2O (scalar) (prepared)               | 3705.44                           | 2.94×    | 4.67 ±0.15                | 202                      |
-| H2O (scalar) (string)                 | 3718.67                           | 2.95×    | 17.90 ±0.33               | No crossover             |
+| Implementation                            | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| ----------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared)   | 1132.34                           | 1.00×    | 11.82 ±0.08               | Baseline                 |
+| hwire + hwire_table (native) (string)     | 1137.73                           | 1.00×    | 17.21 ±0.08               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) † | 1509.33                           | 1.33×    | 13.32 ±0.53               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)     | 1517.89                           | 1.34×    | 21.88 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)     | 1576.66                           | 1.39×    | 12.02 ±0.23               | No crossover             |
+| hwire + hwire_table (SSE2) (string)       | 1586.70                           | 1.40×    | 22.06 ±0.55               | No crossover             |
+| Actix Web (native) (prepared)             | 2369.75                           | 2.09×    | 6.52 ±0.09                | 235                      |
+| Actix Web (native) (string)               | 2384.16                           | 2.11×    | 20.93 ±0.21               | No crossover             |
+| H2O (native) (prepared)                   | 2432.49                           | 2.15×    | 5.06 ±0.12                | 194                      |
+| H2O (native) (string)                     | 2442.20                           | 2.16×    | 14.77 ±0.46               | No crossover             |
+| H2O (SSE4.2) (prepared) †                 | 2454.22                           | 2.17×    | 6.42 ±0.37                | 246                      |
+| Actix Web (scalar) (prepared)             | 2462.92                           | 2.18×    | 6.72 ±0.04                | 262                      |
+| H2O (SSE4.2) (string)                     | 2464.13                           | 2.18×    | 16.33 ±0.53               | No crossover             |
+| Actix Web (scalar) (string)               | 2477.90                           | 2.19×    | 21.70 ±0.12               | No crossover             |
+| nginx (native) (prepared)                 | 2865.14                           | 2.53×    | 2.67 ±0.03                | 191                      |
+| nginx (native) (string)                   | 2878.37                           | 2.54×    | 15.90 ±0.13               | No crossover             |
+| hwire + hwire_table (scalar) (prepared)   | 3085.46                           | 2.72×    | 12.03 ±0.15               | No crossover             |
+| hwire + hwire_table (scalar) (string)     | 3095.34                           | 2.73×    | 21.91 ±0.10               | No crossover             |
+| Actix Web (SSE4.2) (prepared) †           | 3283.68                           | 2.90×    | 6.71 ±0.16                | 423                      |
+| Actix Web (SSE4.2) (string) †             | 3298.98                           | 2.91×    | 22.01 ±0.30               | No crossover             |
+| nginx (scalar) (prepared) †               | 3620.52                           | 3.20×    | 2.68 ±0.04                | 274                      |
+| nginx (scalar) (string) †                 | 3633.62                           | 3.21×    | 15.78 ±0.17               | No crossover             |
+| H2O (scalar) (prepared) †                 | 3741.49                           | 3.30×    | 4.60 ±0.24                | 363                      |
+| H2O (scalar) (string) †                   | 3753.78                           | 3.32×    | 16.89 ±0.99               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### 50% split — Parse + Post-process + Lookup Hit — Unknown Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1263.85                           | 1.00×    | 19.53 ±0.10               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1485.71                           | 1.18×    | 25.93 ±0.16               | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1649.81                           | 1.31×    | 25.89 ±0.15               | No crossover             |
-| Actix Web (native) (prepared)         | 2355.27                           | 1.86×    | 9.82 ±0.09                | 114                      |
-| H2O (native) (prepared)               | 2376.25                           | 1.88×    | 12.48 ±0.09               | 159                      |
-| H2O (native) (string)                 | 2394.68                           | 1.89×    | 30.91 ±0.10               | No crossover             |
-| Actix Web (native) (string)           | 2397.96                           | 1.90×    | 52.51 ±0.24               | No crossover             |
-| H2O (SSE4.2) (prepared)               | 2417.03                           | 1.91×    | 12.87 ±0.34               | 175                      |
-| H2O (SSE4.2) (string)                 | 2427.80                           | 1.92×    | 23.64 ±0.29               | No crossover             |
-| Actix Web (scalar) (prepared)         | 2450.38                           | 1.94×    | 9.84 ±0.07                | 124                      |
-| Actix Web (scalar) (string)           | 2493.95                           | 1.97×    | 53.41 ±0.54               | No crossover             |
-| nginx (scalar) (prepared)             | 2758.02                           | 2.18×    | 11.99 ±0.28               | 200                      |
-| nginx (scalar) (string)               | 2774.49                           | 2.20×    | 28.46 ±0.19               | No crossover             |
-| nginx (native) (prepared)             | 2825.04                           | 2.24×    | 12.59 ±0.10               | 226                      |
-| nginx (native) (string)               | 2840.77                           | 2.25×    | 28.32 ±0.30               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3076.75                           | 2.43×    | 26.73 ±0.17               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3152.12                           | 2.49×    | 10.01 ±0.09               | 200                      |
-| Actix Web (SSE4.2) (string)           | 3195.06                           | 2.53×    | 52.95 ±0.42               | No crossover             |
-| H2O (scalar) (prepared)               | 3713.53                           | 2.94×    | 12.76 ±0.17               | 363                      |
-| H2O (scalar) (string)                 | 3731.57                           | 2.95×    | 30.80 ±0.72               | No crossover             |
+| Implementation                            | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| ----------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared)   | 1134.48                           | 1.00×    | 13.96 ±0.25               | Baseline                 |
+| hwire + hwire_table (native) (string)     | 1140.61                           | 1.01×    | 20.09 ±0.23               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) † | 1512.00                           | 1.33×    | 15.99 ±1.01               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)     | 1522.49                           | 1.34×    | 26.48 ±0.13               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)     | 1578.85                           | 1.39×    | 14.21 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (string)       | 1591.19                           | 1.40×    | 26.55 ±0.30               | No crossover             |
+| Actix Web (native) (prepared)             | 2373.20                           | 2.09×    | 9.97 ±0.21                | 312                      |
+| Actix Web (native) (string)               | 2416.15                           | 2.13×    | 52.92 ±0.19               | No crossover             |
+| H2O (native) (prepared)                   | 2439.88                           | 2.15×    | 12.45 ±0.17               | 866                      |
+| H2O (SSE4.2) (prepared)                   | 2460.90                           | 2.17×    | 13.10 ±0.17               | 1544                     |
+| H2O (native) (string) †                   | 2461.25                           | 2.17×    | 33.82 ±2.17               | No crossover             |
+| Actix Web (scalar) (prepared)             | 2466.30                           | 2.17×    | 10.10 ±0.08               | 347                      |
+| H2O (SSE4.2) (string)                     | 2471.24                           | 2.18×    | 23.44 ±0.41               | No crossover             |
+| Actix Web (scalar) (string)               | 2510.22                           | 2.21×    | 54.02 ±0.17               | No crossover             |
+| nginx (native) (prepared)                 | 2875.76                           | 2.53×    | 13.29 ±0.16               | 2600                     |
+| nginx (native) (string)                   | 2892.20                           | 2.55×    | 29.73 ±0.14               | No crossover             |
+| hwire + hwire_table (scalar) (prepared)   | 3087.77                           | 2.72×    | 14.34 ±0.28               | No crossover             |
+| hwire + hwire_table (scalar) (string)     | 3100.23                           | 2.73×    | 26.80 ±0.21               | No crossover             |
+| Actix Web (SSE4.2) (prepared) †           | 3287.06                           | 2.90×    | 10.09 ±0.07               | 558                      |
+| Actix Web (SSE4.2) (string) †             | 3330.93                           | 2.94×    | 53.96 ±0.46               | No crossover             |
+| nginx (scalar) (prepared) †               | 3630.02                           | 3.20×    | 12.18 ±0.33               | 1403                     |
+| nginx (scalar) (string) †                 | 3646.68                           | 3.21×    | 28.84 ±0.21               | No crossover             |
+| H2O (scalar) (prepared)                   | 3749.58                           | 3.31×    | 12.69 ±0.07               | 2061                     |
+| H2O (scalar) (string)                     | 3762.89                           | 3.32×    | 26.00 ±0.32               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### 50% split — Parse + Post-process + Lookup Hit — Mixed Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1262.49                           | 1.00×    | 18.17 ±0.36               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1483.65                           | 1.18×    | 23.87 ±0.22               | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1647.66                           | 1.31×    | 23.74 ±0.17               | No crossover             |
-| Actix Web (native) (prepared)         | 2353.89                           | 1.86×    | 8.44 ±0.07                | 114                      |
-| H2O (native) (prepared)               | 2371.24                           | 1.88×    | 7.47 ±0.09                | 105                      |
-| Actix Web (native) (string)           | 2381.03                           | 1.89×    | 35.58 ±0.25               | No crossover             |
-| H2O (native) (string)                 | 2387.99                           | 1.89×    | 24.22 ±0.12               | No crossover             |
-| H2O (SSE4.2) (prepared)               | 2412.04                           | 1.91×    | 7.88 ±0.17                | 113                      |
-| H2O (SSE4.2) (string)                 | 2423.49                           | 1.92×    | 19.33 ±0.49               | No crossover             |
-| Actix Web (scalar) (prepared)         | 2448.88                           | 1.94×    | 8.34 ±0.06                | 122                      |
-| Actix Web (scalar) (string)           | 2475.90                           | 1.96×    | 35.36 ±0.26               | No crossover             |
-| nginx (scalar) (prepared)             | 2751.53                           | 2.18×    | 5.50 ±0.09                | 119                      |
-| nginx (scalar) (string)               | 2767.87                           | 2.19×    | 21.84 ±0.18               | No crossover             |
-| nginx (native) (prepared)             | 2818.87                           | 2.23×    | 6.42 ±0.08                | 134                      |
-| nginx (native) (string)               | 2834.35                           | 2.25×    | 21.90 ±0.44               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3074.69                           | 2.44×    | 24.67 ±0.48               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3151.18                           | 2.50×    | 9.07 ±0.10                | 209                      |
-| Actix Web (SSE4.2) (string)           | 3177.57                           | 2.52×    | 35.46 ±0.39               | No crossover             |
-| H2O (scalar) (prepared)               | 3708.35                           | 2.94×    | 7.58 ±0.12                | 232                      |
-| H2O (scalar) (string)                 | 3725.31                           | 2.95×    | 24.54 ±0.33               | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 1133.36                           | 1.00×    | 12.84 ±0.05               | Baseline                 |
+| hwire + hwire_table (native) (string)   | 1139.11                           | 1.01×    | 18.59 ±0.47               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 1510.76                           | 1.33×    | 14.75 ±0.31               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)   | 1520.40                           | 1.34×    | 24.39 ±0.38               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)   | 1577.73                           | 1.39×    | 13.09 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (string)     | 1589.05                           | 1.40×    | 24.41 ±0.69               | No crossover             |
+| Actix Web (native) (prepared)           | 2371.77                           | 2.09×    | 8.54 ±0.09                | 290                      |
+| Actix Web (native) (string)             | 2399.66                           | 2.12×    | 36.43 ±0.10               | No crossover             |
+| H2O (native) (prepared)                 | 2434.56                           | 2.15×    | 7.13 ±0.06                | 229                      |
+| H2O (native) (string)                   | 2449.55                           | 2.16×    | 22.12 ±0.24               | No crossover             |
+| H2O (SSE4.2) (prepared) †               | 2455.84                           | 2.17×    | 8.04 ±0.46                | 277                      |
+| Actix Web (scalar) (prepared)           | 2464.76                           | 2.17×    | 8.56 ±0.09                | 313                      |
+| H2O (SSE4.2) (string)                   | 2467.35                           | 2.18×    | 19.55 ±0.13               | No crossover             |
+| Actix Web (scalar) (string)             | 2492.43                           | 2.20×    | 36.23 ±0.34               | No crossover             |
+| nginx (native) (prepared)               | 2869.27                           | 2.53×    | 6.80 ±0.11                | 289                      |
+| nginx (native) (string)                 | 2884.88                           | 2.55×    | 22.41 ±0.14               | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 3086.55                           | 2.72×    | 13.12 ±0.11               | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 3097.97                           | 2.73×    | 24.54 ±0.53               | No crossover             |
+| Actix Web (SSE4.2) (prepared) †         | 3286.21                           | 2.90×    | 9.24 ±0.09                | 600                      |
+| Actix Web (SSE4.2) (string) †           | 3313.11                           | 2.92×    | 36.14 ±0.23               | No crossover             |
+| nginx (scalar) (prepared) †             | 3623.37                           | 3.20×    | 5.53 ±0.13                | 342                      |
+| nginx (scalar) (string) †               | 3640.10                           | 3.21×    | 22.26 ±0.14               | No crossover             |
+| H2O (scalar) (prepared) †               | 3744.12                           | 3.30×    | 7.23 ±0.38                | 467                      |
+| H2O (scalar) (string)                   | 3758.61                           | 3.32×    | 21.72 ±0.43               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### 50% split — Parse + Post-process + Lookup Miss (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Miss (ns) | Relative | Miss Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | ---------------------------------- | -------- | -------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1252.12                            | 1.00×    | 7.80 ±0.15                 | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1474.16                            | 1.18×    | 14.38 ±0.26                | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1638.29                            | 1.31×    | 14.37 ±0.26                | No crossover             |
-| Actix Web (native) (prepared)         | 2350.47                            | 1.88×    | 5.02 ±0.13                 | 397                      |
-| H2O (native) (prepared)               | 2379.37                            | 1.90×    | 15.60 ±0.32                | No crossover             |
-| Actix Web (native) (string)           | 2390.84                            | 1.91×    | 45.39 ±0.34                | No crossover             |
-| H2O (native) (string)                 | 2398.11                            | 1.92×    | 34.34 ±0.20                | No crossover             |
-| H2O (SSE4.2) (prepared)               | 2419.44                            | 1.93×    | 15.28 ±0.19                | No crossover             |
-| H2O (SSE4.2) (string)                 | 2431.70                            | 1.94×    | 27.54 ±0.37                | No crossover             |
-| Actix Web (scalar) (prepared)         | 2445.97                            | 1.95×    | 5.43 ±0.08                 | 505                      |
-| Actix Web (scalar) (string)           | 2485.50                            | 1.99×    | 44.96 ±0.46                | No crossover             |
-| nginx (scalar) (prepared)             | 2763.68                            | 2.21×    | 17.65 ±0.31                | No crossover             |
-| nginx (scalar) (string)               | 2778.61                            | 2.22×    | 32.58 ±0.41                | No crossover             |
-| nginx (native) (prepared)             | 2834.04                            | 2.26×    | 21.59 ±0.50                | No crossover             |
-| nginx (native) (string)               | 2840.21                            | 2.27×    | 27.76 ±0.31                | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3064.33                            | 2.45×    | 14.31 ±0.03                | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3147.39                            | 2.51×    | 5.28 ±0.04                 | 754                      |
-| Actix Web (SSE4.2) (string)           | 3186.50                            | 2.54×    | 44.39 ±0.59                | No crossover             |
-| H2O (scalar) (prepared)               | 3716.64                            | 2.97×    | 15.87 ±0.51                | No crossover             |
-| H2O (scalar) (string)                 | 3733.22                            | 2.98×    | 32.45 ±0.30                | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Miss (ns) | Relative | Miss Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | ---------------------------------- | -------- | -------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 1125.16                            | 1.00×    | 4.64 ±0.05                 | Baseline                 |
+| hwire + hwire_table (native) (string)   | 1128.45                            | 1.00×    | 7.93 ±0.07                 | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 1500.62                            | 1.33×    | 4.61 ±0.01                 | 12517                    |
+| hwire + hwire_table (SSE4.2) (string)   | 1510.63                            | 1.34×    | 14.62 ±0.12                | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)   | 1569.37                            | 1.39×    | 4.73 ±0.02                 | No crossover             |
+| hwire + hwire_table (SSE2) (string)     | 1579.24                            | 1.40×    | 14.60 ±0.19                | No crossover             |
+| Actix Web (native) (prepared)           | 2368.80                            | 2.11×    | 5.57 ±0.05                 | No crossover             |
+| Actix Web (native) (string)             | 2408.35                            | 2.14×    | 45.12 ±0.21                | No crossover             |
+| H2O (native) (prepared) †               | 2444.22                            | 2.17×    | 16.79 ±1.35                | No crossover             |
+| Actix Web (scalar) (prepared)           | 2461.76                            | 2.19×    | 5.56 ±0.07                 | No crossover             |
+| H2O (native) (string)                   | 2461.95                            | 2.19×    | 34.52 ±0.42                | No crossover             |
+| H2O (SSE4.2) (prepared)                 | 2463.50                            | 2.19×    | 15.70 ±0.25                | No crossover             |
+| H2O (SSE4.2) (string)                   | 2475.53                            | 2.20×    | 27.73 ±0.13                | No crossover             |
+| Actix Web (scalar) (string) †           | 2503.34                            | 2.22×    | 47.14 ±2.81                | No crossover             |
+| nginx (native) (prepared)               | 2884.03                            | 2.56×    | 21.56 ±0.44                | No crossover             |
+| nginx (native) (string)                 | 2892.16                            | 2.57×    | 29.69 ±0.32                | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 3078.28                            | 2.74×    | 4.85 ±0.05                 | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 3088.25                            | 2.74×    | 14.82 ±0.24                | No crossover             |
+| Actix Web (SSE4.2) (prepared) †         | 3282.61                            | 2.92×    | 5.64 ±0.66                 | No crossover             |
+| Actix Web (SSE4.2) (string) †           | 3323.14                            | 2.95×    | 46.17 ±0.18                | No crossover             |
+| nginx (scalar) (prepared) †             | 3635.81                            | 3.23×    | 17.97 ±0.17                | No crossover             |
+| nginx (scalar) (string) †               | 3650.08                            | 3.24×    | 32.24 ±0.38                | No crossover             |
+| H2O (scalar) (prepared)                 | 3752.64                            | 3.34×    | 15.75 ±0.31                | No crossover             |
+| H2O (scalar) (string)                   | 3768.09                            | 3.35×    | 31.20 ±0.33                | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
@@ -1073,115 +1123,131 @@ Totals use the displayed means: `Parse + Post-process mean + Q × lookup mean`. 
 
 ### 90% split — Parse + Post-process + Lookup Hit — Known Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1407.23                           | 1.00×    | 16.89 ±0.07               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1613.72                           | 1.15×    | 21.55 ±0.24               | No crossover             |
-| H2O (native) (prepared) †             | 1680.34                           | 1.19×    | 4.73 ±0.19                | 24                       |
-| H2O (native) (string)                 | 1690.39                           | 1.20×    | 14.78 ±0.25               | 136                      |
-| H2O (SSE4.2) (prepared)               | 1714.41                           | 1.22×    | 6.04 ±0.07                | 30                       |
-| H2O (SSE4.2) (string)                 | 1724.70                           | 1.23×    | 16.33 ±0.17               | 568                      |
-| hwire + hwire_table (SSE2) (string)   | 1783.43                           | 1.27×    | 21.55 ±0.53               | No crossover             |
-| Actix Web (native) (prepared)         | 2611.09                           | 1.86×    | 6.42 ±0.03                | 116                      |
-| Actix Web (native) (string)           | 2625.34                           | 1.87×    | 20.67 ±0.38               | No crossover             |
-| Actix Web (scalar) (prepared)         | 2690.62                           | 1.91×    | 6.53 ±0.03                | 125                      |
-| Actix Web (scalar) (string)           | 2705.45                           | 1.92×    | 21.36 ±0.09               | No crossover             |
-| nginx (scalar) (prepared)             | 2754.58                           | 1.96×    | 2.61 ±0.01                | 96                       |
-| nginx (scalar) (string)               | 2767.56                           | 1.97×    | 15.59 ±0.19               | 1048                     |
-| nginx (native) (prepared)             | 2819.49                           | 2.00×    | 2.61 ±0.01                | 100                      |
-| nginx (native) (string)               | 2832.44                           | 2.01×    | 15.56 ±0.11               | 1073                     |
-| H2O (scalar) (prepared)               | 3349.41                           | 2.38×    | 4.67 ±0.15                | 160                      |
-| H2O (scalar) (string)                 | 3362.64                           | 2.39×    | 17.90 ±0.33               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3628.22                           | 2.58×    | 22.15 ±0.27               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3637.27                           | 2.58×    | 6.52 ±0.04                | 217                      |
-| Actix Web (SSE4.2) (string)           | 3652.26                           | 2.60×    | 21.51 ±0.21               | No crossover             |
+| Implementation                            | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| ----------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared)   | 1252.42                           | 1.00×    | 11.82 ±0.08               | Baseline                 |
+| hwire + hwire_table (native) (string)     | 1257.81                           | 1.00×    | 17.21 ±0.08               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) † | 1640.66                           | 1.31×    | 13.32 ±0.53               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)     | 1649.22                           | 1.32×    | 21.88 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)     | 1712.86                           | 1.37×    | 12.02 ±0.23               | No crossover             |
+| hwire + hwire_table (SSE2) (string)       | 1722.90                           | 1.38×    | 22.06 ±0.55               | No crossover             |
+| H2O (native) (prepared)                   | 1729.29                           | 1.38×    | 5.06 ±0.12                | 72                       |
+| H2O (native) (string)                     | 1739.00                           | 1.39×    | 14.77 ±0.46               | No crossover             |
+| H2O (SSE4.2) (prepared) †                 | 1764.94                           | 1.41×    | 6.42 ±0.37                | 96                       |
+| H2O (SSE4.2) (string)                     | 1774.85                           | 1.42×    | 16.33 ±0.53               | No crossover             |
+| Actix Web (native) (prepared)             | 2631.12                           | 2.10×    | 6.52 ±0.09                | 262                      |
+| Actix Web (native) (string)               | 2645.53                           | 2.11×    | 20.93 ±0.21               | No crossover             |
+| Actix Web (scalar) (prepared) †           | 2776.07                           | 2.22×    | 6.72 ±0.04                | 300                      |
+| Actix Web (scalar) (string) †             | 2791.05                           | 2.23×    | 21.70 ±0.12               | No crossover             |
+| nginx (native) (prepared)                 | 2865.48                           | 2.29×    | 2.67 ±0.03                | 178                      |
+| nginx (native) (string)                   | 2878.71                           | 2.30×    | 15.90 ±0.13               | No crossover             |
+| H2O (scalar) (prepared) †                 | 3386.15                           | 2.70×    | 4.60 ±0.24                | 297                      |
+| H2O (scalar) (string) †                   | 3398.44                           | 2.71×    | 16.89 ±0.99               | No crossover             |
+| hwire + hwire_table (scalar) (prepared)   | 3649.60                           | 2.91×    | 12.03 ±0.15               | No crossover             |
+| hwire + hwire_table (scalar) (string)     | 3659.48                           | 2.92×    | 21.91 ±0.10               | No crossover             |
+| Actix Web (SSE4.2) (prepared)             | 3661.35                           | 2.92×    | 6.71 ±0.16                | 473                      |
+| Actix Web (SSE4.2) (string)               | 3676.65                           | 2.94×    | 22.01 ±0.30               | No crossover             |
+| nginx (scalar) (prepared)                 | 3717.84                           | 2.97×    | 2.68 ±0.04                | 271                      |
+| nginx (scalar) (string)                   | 3730.94                           | 2.98×    | 15.78 ±0.17               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### 90% split — Parse + Post-process + Lookup Hit — Unknown Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1409.87                           | 1.00×    | 19.53 ±0.10               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1618.10                           | 1.15×    | 25.93 ±0.16               | No crossover             |
-| H2O (native) (prepared)               | 1688.09                           | 1.20×    | 12.48 ±0.09               | 41                       |
-| H2O (native) (string)                 | 1706.52                           | 1.21×    | 30.91 ±0.10               | No crossover             |
-| H2O (SSE4.2) (prepared)               | 1721.24                           | 1.22×    | 12.87 ±0.34               | 48                       |
-| H2O (SSE4.2) (string)                 | 1732.01                           | 1.23×    | 23.64 ±0.29               | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1787.77                           | 1.27×    | 25.89 ±0.15               | No crossover             |
-| Actix Web (native) (prepared)         | 2614.49                           | 1.85×    | 9.82 ±0.09                | 126                      |
-| Actix Web (native) (string)           | 2657.18                           | 1.88×    | 52.51 ±0.24               | No crossover             |
-| Actix Web (scalar) (prepared)         | 2693.93                           | 1.91×    | 9.84 ±0.07                | 134                      |
-| Actix Web (scalar) (string)           | 2737.50                           | 1.94×    | 53.41 ±0.54               | No crossover             |
-| nginx (scalar) (prepared)             | 2763.96                           | 1.96×    | 11.99 ±0.28               | 181                      |
-| nginx (scalar) (string)               | 2780.43                           | 1.97×    | 28.46 ±0.19               | No crossover             |
-| nginx (native) (prepared)             | 2829.47                           | 2.01×    | 12.59 ±0.10               | 206                      |
-| nginx (native) (string)               | 2845.20                           | 2.02×    | 28.32 ±0.30               | No crossover             |
-| H2O (scalar) (prepared)               | 3357.50                           | 2.38×    | 12.76 ±0.17               | 289                      |
-| H2O (scalar) (string)                 | 3375.54                           | 2.39×    | 30.80 ±0.72               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3632.80                           | 2.58×    | 26.73 ±0.17               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3640.76                           | 2.58×    | 10.01 ±0.09               | 236                      |
-| Actix Web (SSE4.2) (string)           | 3683.70                           | 2.61×    | 52.95 ±0.42               | No crossover             |
+| Implementation                            | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| ----------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared)   | 1254.56                           | 1.00×    | 13.96 ±0.25               | Baseline                 |
+| hwire + hwire_table (native) (string)     | 1260.69                           | 1.00×    | 20.09 ±0.23               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) † | 1643.33                           | 1.31×    | 15.99 ±1.01               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)     | 1653.82                           | 1.32×    | 26.48 ±0.13               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)     | 1715.05                           | 1.37×    | 14.21 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (string)       | 1727.39                           | 1.38×    | 26.55 ±0.30               | No crossover             |
+| H2O (native) (prepared)                   | 1736.68                           | 1.38×    | 12.45 ±0.17               | 321                      |
+| H2O (native) (string) †                   | 1758.05                           | 1.40×    | 33.82 ±2.17               | No crossover             |
+| H2O (SSE4.2) (prepared)                   | 1771.62                           | 1.41×    | 13.10 ±0.17               | 603                      |
+| H2O (SSE4.2) (string)                     | 1781.96                           | 1.42×    | 23.44 ±0.41               | No crossover             |
+| Actix Web (native) (prepared)             | 2634.57                           | 2.10×    | 9.97 ±0.21                | 347                      |
+| Actix Web (native) (string)               | 2677.52                           | 2.13×    | 52.92 ±0.19               | No crossover             |
+| Actix Web (scalar) (prepared) †           | 2779.45                           | 2.22×    | 10.10 ±0.08               | 397                      |
+| Actix Web (scalar) (string) †             | 2823.37                           | 2.25×    | 54.02 ±0.17               | No crossover             |
+| nginx (native) (prepared)                 | 2876.10                           | 2.29×    | 13.29 ±0.16               | 2422                     |
+| nginx (native) (string)                   | 2892.54                           | 2.31×    | 29.73 ±0.14               | No crossover             |
+| H2O (scalar) (prepared)                   | 3394.24                           | 2.71×    | 12.69 ±0.07               | 1686                     |
+| H2O (scalar) (string)                     | 3407.55                           | 2.72×    | 26.00 ±0.32               | No crossover             |
+| hwire + hwire_table (scalar) (prepared)   | 3651.91                           | 2.91×    | 14.34 ±0.28               | No crossover             |
+| hwire + hwire_table (scalar) (string)     | 3664.37                           | 2.92×    | 26.80 ±0.21               | No crossover             |
+| Actix Web (SSE4.2) (prepared)             | 3664.73                           | 2.92×    | 10.09 ±0.07               | 624                      |
+| Actix Web (SSE4.2) (string)               | 3708.60                           | 2.96×    | 53.96 ±0.46               | No crossover             |
+| nginx (scalar) (prepared)                 | 3727.34                           | 2.97×    | 12.18 ±0.33               | 1391                     |
+| nginx (scalar) (string)                   | 3744.00                           | 2.98×    | 28.84 ±0.21               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### 90% split — Parse + Post-process + Lookup Hit — Mixed Headers (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1408.51                           | 1.00×    | 18.17 ±0.36               | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1616.04                           | 1.15×    | 23.87 ±0.22               | No crossover             |
-| H2O (native) (prepared)               | 1683.08                           | 1.19×    | 7.47 ±0.09                | 27                       |
-| H2O (native) (string)                 | 1699.83                           | 1.21×    | 24.22 ±0.12               | No crossover             |
-| H2O (SSE4.2) (prepared)               | 1716.25                           | 1.22×    | 7.88 ±0.17                | 31                       |
-| H2O (SSE4.2) (string)                 | 1727.70                           | 1.23×    | 19.33 ±0.49               | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1785.62                           | 1.27×    | 23.74 ±0.17               | No crossover             |
-| Actix Web (native) (prepared)         | 2613.11                           | 1.86×    | 8.44 ±0.07                | 125                      |
-| Actix Web (native) (string)           | 2640.25                           | 1.87×    | 35.58 ±0.25               | No crossover             |
-| Actix Web (scalar) (prepared)         | 2692.43                           | 1.91×    | 8.34 ±0.06                | 132                      |
-| Actix Web (scalar) (string)           | 2719.45                           | 1.93×    | 35.36 ±0.26               | No crossover             |
-| nginx (scalar) (prepared)             | 2757.47                           | 1.96×    | 5.50 ±0.09                | 108                      |
-| nginx (scalar) (string)               | 2773.81                           | 1.97×    | 21.84 ±0.18               | No crossover             |
-| nginx (native) (prepared)             | 2823.30                           | 2.00×    | 6.42 ±0.08                | 122                      |
-| nginx (native) (string)               | 2838.78                           | 2.02×    | 21.90 ±0.44               | No crossover             |
-| H2O (scalar) (prepared)               | 3352.32                           | 2.38×    | 7.58 ±0.12                | 185                      |
-| H2O (scalar) (string)                 | 3369.28                           | 2.39×    | 24.54 ±0.33               | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3630.74                           | 2.58×    | 24.67 ±0.48               | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3639.82                           | 2.58×    | 9.07 ±0.10                | 247                      |
-| Actix Web (SSE4.2) (string)           | 3666.21                           | 2.60×    | 35.46 ±0.39               | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Hit (ns) | Relative | Hit Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | --------------------------------- | -------- | ------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 1253.44                           | 1.00×    | 12.84 ±0.05               | Baseline                 |
+| hwire + hwire_table (native) (string)   | 1259.19                           | 1.00×    | 18.59 ±0.47               | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 1642.09                           | 1.31×    | 14.75 ±0.31               | No crossover             |
+| hwire + hwire_table (SSE4.2) (string)   | 1651.73                           | 1.32×    | 24.39 ±0.38               | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)   | 1713.93                           | 1.37×    | 13.09 ±0.10               | No crossover             |
+| hwire + hwire_table (SSE2) (string)     | 1725.25                           | 1.38×    | 24.41 ±0.69               | No crossover             |
+| H2O (native) (prepared)                 | 1731.36                           | 1.38×    | 7.13 ±0.06                | 85                       |
+| H2O (native) (string)                   | 1746.35                           | 1.39×    | 22.12 ±0.24               | No crossover             |
+| H2O (SSE4.2) (prepared) †               | 1766.56                           | 1.41×    | 8.04 ±0.46                | 108                      |
+| H2O (SSE4.2) (string)                   | 1778.07                           | 1.42×    | 19.55 ±0.13               | No crossover             |
+| Actix Web (native) (prepared)           | 2633.14                           | 2.10×    | 8.54 ±0.09                | 322                      |
+| Actix Web (native) (string)             | 2661.03                           | 2.12×    | 36.43 ±0.10               | No crossover             |
+| Actix Web (scalar) (prepared) †         | 2777.91                           | 2.22×    | 8.56 ±0.09                | 358                      |
+| Actix Web (scalar) (string) †           | 2805.58                           | 2.24×    | 36.23 ±0.34               | No crossover             |
+| nginx (native) (prepared)               | 2869.61                           | 2.29×    | 6.80 ±0.11                | 269                      |
+| nginx (native) (string)                 | 2885.22                           | 2.30×    | 22.41 ±0.14               | No crossover             |
+| H2O (scalar) (prepared) †               | 3388.78                           | 2.70×    | 7.23 ±0.38                | 382                      |
+| H2O (scalar) (string)                   | 3403.27                           | 2.72×    | 21.72 ±0.43               | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 3650.69                           | 2.91×    | 13.12 ±0.11               | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 3662.11                           | 2.92×    | 24.54 ±0.53               | No crossover             |
+| Actix Web (SSE4.2) (prepared)           | 3663.88                           | 2.92×    | 9.24 ±0.09                | 671                      |
+| Actix Web (SSE4.2) (string)             | 3690.78                           | 2.94×    | 36.14 ±0.23               | No crossover             |
+| nginx (scalar) (prepared)               | 3720.69                           | 2.97×    | 5.53 ±0.13                | 339                      |
+| nginx (scalar) (string)                 | 3737.42                           | 2.98×    | 22.26 ±0.14               | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
 
 
 ### 90% split — Parse + Post-process + Lookup Miss (calculated)
 
-| Implementation                        | Parse + Post-process + 1 Miss (ns) | Relative | Miss Mean ± SD (ns/lookup) | Lookups to beat baseline |
-| ------------------------------------- | ---------------------------------- | -------- | -------------------------- | ------------------------ |
-| hwire + hwire_table (native) (string) | 1398.14                            | 1.00×    | 7.80 ±0.15                 | Baseline                 |
-| hwire + hwire_table (SSE4.2) (string) | 1606.55                            | 1.15×    | 14.38 ±0.26                | No crossover             |
-| H2O (native) (prepared)               | 1691.21                            | 1.21×    | 15.60 ±0.32                | No crossover             |
-| H2O (native) (string)                 | 1709.95                            | 1.22×    | 34.34 ±0.20                | No crossover             |
-| H2O (SSE4.2) (prepared)               | 1723.65                            | 1.23×    | 15.28 ±0.19                | No crossover             |
-| H2O (SSE4.2) (string)                 | 1735.91                            | 1.24×    | 27.54 ±0.37                | No crossover             |
-| hwire + hwire_table (SSE2) (string)   | 1776.25                            | 1.27×    | 14.37 ±0.26                | No crossover             |
-| Actix Web (native) (prepared)         | 2609.69                            | 1.87×    | 5.02 ±0.13                 | 437                      |
-| Actix Web (native) (string)           | 2650.06                            | 1.90×    | 45.39 ±0.34                | No crossover             |
-| Actix Web (scalar) (prepared)         | 2689.52                            | 1.92×    | 5.43 ±0.08                 | 546                      |
-| Actix Web (scalar) (string)           | 2729.05                            | 1.95×    | 44.96 ±0.46                | No crossover             |
-| nginx (scalar) (prepared)             | 2769.62                            | 1.98×    | 17.65 ±0.31                | No crossover             |
-| nginx (scalar) (string)               | 2784.55                            | 1.99×    | 32.58 ±0.41                | No crossover             |
-| nginx (native) (prepared)             | 2838.47                            | 2.03×    | 21.59 ±0.50                | No crossover             |
-| nginx (native) (string)               | 2844.64                            | 2.03×    | 27.76 ±0.31                | No crossover             |
-| H2O (scalar) (prepared)               | 3360.61                            | 2.40×    | 15.87 ±0.51                | No crossover             |
-| H2O (scalar) (string)                 | 3377.19                            | 2.42×    | 32.45 ±0.30                | No crossover             |
-| hwire + hwire_table (scalar) (string) | 3620.38                            | 2.59×    | 14.31 ±0.03                | No crossover             |
-| Actix Web (SSE4.2) (prepared)         | 3636.03                            | 2.60×    | 5.28 ±0.04                 | 890                      |
-| Actix Web (SSE4.2) (string)           | 3675.14                            | 2.63×    | 44.39 ±0.59                | No crossover             |
+| Implementation                          | Parse + Post-process + 1 Miss (ns) | Relative | Miss Mean ± SD (ns/lookup) | Lookups to beat baseline |
+| --------------------------------------- | ---------------------------------- | -------- | -------------------------- | ------------------------ |
+| hwire + hwire_table (native) (prepared) | 1245.24                            | 1.00×    | 4.64 ±0.05                 | Baseline                 |
+| hwire + hwire_table (native) (string)   | 1248.53                            | 1.00×    | 7.93 ±0.07                 | No crossover             |
+| hwire + hwire_table (SSE4.2) (prepared) | 1631.95                            | 1.31×    | 4.61 ±0.01                 | 12892                    |
+| hwire + hwire_table (SSE4.2) (string)   | 1641.96                            | 1.32×    | 14.62 ±0.12                | No crossover             |
+| hwire + hwire_table (SSE2) (prepared)   | 1705.57                            | 1.37×    | 4.73 ±0.02                 | No crossover             |
+| hwire + hwire_table (SSE2) (string)     | 1715.44                            | 1.38×    | 14.60 ±0.19                | No crossover             |
+| H2O (native) (prepared) †               | 1741.02                            | 1.40×    | 16.79 ±1.35                | No crossover             |
+| H2O (native) (string)                   | 1758.75                            | 1.41×    | 34.52 ±0.42                | No crossover             |
+| H2O (SSE4.2) (prepared)                 | 1774.22                            | 1.42×    | 15.70 ±0.25                | No crossover             |
+| H2O (SSE4.2) (string)                   | 1786.25                            | 1.43×    | 27.73 ±0.13                | No crossover             |
+| Actix Web (native) (prepared)           | 2630.17                            | 2.11×    | 5.57 ±0.05                 | No crossover             |
+| Actix Web (native) (string)             | 2669.72                            | 2.14×    | 45.12 ±0.21                | No crossover             |
+| Actix Web (scalar) (prepared) †         | 2774.91                            | 2.23×    | 5.56 ±0.07                 | No crossover             |
+| Actix Web (scalar) (string) †           | 2816.49                            | 2.26×    | 47.14 ±2.81                | No crossover             |
+| nginx (native) (prepared)               | 2884.37                            | 2.32×    | 21.56 ±0.44                | No crossover             |
+| nginx (native) (string)                 | 2892.50                            | 2.32×    | 29.69 ±0.32                | No crossover             |
+| H2O (scalar) (prepared)                 | 3397.30                            | 2.73×    | 15.75 ±0.31                | No crossover             |
+| H2O (scalar) (string)                   | 3412.75                            | 2.74×    | 31.20 ±0.33                | No crossover             |
+| hwire + hwire_table (scalar) (prepared) | 3642.42                            | 2.93×    | 4.85 ±0.05                 | No crossover             |
+| hwire + hwire_table (scalar) (string)   | 3652.39                            | 2.93×    | 14.82 ±0.24                | No crossover             |
+| Actix Web (SSE4.2) (prepared) †         | 3660.28                            | 2.94×    | 5.64 ±0.66                 | No crossover             |
+| Actix Web (SSE4.2) (string)             | 3700.81                            | 2.97×    | 46.17 ±0.18                | No crossover             |
+| nginx (scalar) (prepared)               | 3733.13                            | 3.00×    | 17.97 ±0.17                | No crossover             |
+| nginx (scalar) (string)                 | 3747.40                            | 3.01×    | 32.24 ±0.38                | No crossover             |
 
-Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (string). Each Relative uses the fastest total in its column.
+Parse + Post-process + 1 lookup baseline: hwire + hwire_table (native) (prepared). Each Relative uses the fastest total in its column.
 No crossover: it cannot overtake under this model. The crossover is the first integer Q giving a strictly lower total.
