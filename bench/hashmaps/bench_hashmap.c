@@ -46,8 +46,12 @@ static double timer_overhead;
 static size_t filled, replaced;
 static hwire_kv_pair_t refilled_pairs[MAX_KEYS];
 static hwire_str_t removed_keys[MAX_KEYS], removed_ci_keys[MAX_KEYS];
-static hwire_str_t refilled_hits[MAX_KEYS], refilled_ci_hits[MAX_KEYS];
-static hwire_str_t refilled_misses[MAX_KEYS];
+
+/* Queries in random order. Reading many keys in the order of their insertion
+ * would favor maps that store the pairs in this order. */
+enum { RANDOM_ORDER_KEYS = 512 };
+static hwire_str_t random_hits[MAX_KEYS], random_ci_hits[MAX_KEYS];
+static hwire_str_t random_misses[MAX_KEYS];
 
 static inline double now_ns(void)
 {
@@ -173,13 +177,19 @@ static void shuffle(size_t *order, size_t count)
 {
     uint32_t seed = 42;
     for (size_t i = count; i > 1; i--) {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        size_t j = seed % i;
+        size_t j = input_random(&seed) % i;
         size_t tmp = order[i - 1];
         order[i - 1] = order[j];
         order[j] = tmp;
+    }
+}
+static void prepare_queries(size_t *order, size_t count)
+{
+    shuffle(order, count);
+    for (size_t i = 0; i < count; i++) {
+        random_hits[i] = selected_hits[order[i]];
+        random_ci_hits[i] = selected_ci_hits[order[i]];
+        random_misses[i] = selected_misses[order[i]];
     }
 }
 /* Fill 80% of the capacity, remove a random half and add as many other keys.
@@ -207,12 +217,7 @@ static void prepare_removal(void)
             order[n++] = i;
         }
     }
-    shuffle(order, n);
-    for (size_t i = 0; i < n; i++) {
-        refilled_hits[i] = selected_hits[order[i]];
-        refilled_ci_hits[i] = selected_ci_hits[order[i]];
-        refilled_misses[i] = selected_misses[order[i]];
-    }
+    prepare_queries(order, n);
 }
 /* Time removals, or the insertions that follow them. */
 static double measure_replacement(const hashmap_t *map, int ci, size_t ops,
@@ -243,8 +248,8 @@ static double measure_replacement(const hashmap_t *map, int ci, size_t ops,
 static double measure_refilled(const hashmap_t *map, int ci, size_t ops,
                                int miss, int removal)
 {
-    const hwire_str_t *query = miss ? refilled_misses :
-                              ci ? refilled_ci_hits : refilled_hits;
+    const hwire_str_t *query = miss ? random_misses :
+                              ci ? random_ci_hits : random_hits;
     void *ctx = create_context(ci ? map->create_ci : map->create);
     if (removal) {
         map->push(ctx, selected_pairs, filled);
@@ -310,16 +315,19 @@ static const char *const operations[OP_COUNT] = {
 static double measure(const hashmap_t *map, new_fn create, int ci, size_t op,
                       size_t ops)
 {
+    int random = key_count >= RANDOM_ORDER_KEYS;
     switch (op) {
     case OP_BUILD:
     case OP_INSERT:
         return measure_build(map, create, ops, op == OP_BUILD);
     case OP_HIT:
         return measure_lookup(map, create, ci ? map->hit_ci : map->hit,
-                              ci ? selected_ci_hits : selected_hits, ops);
+                              random ? (ci ? random_ci_hits : random_hits) :
+                                       (ci ? selected_ci_hits : selected_hits),
+                              ops);
     case OP_MISS:
         return measure_lookup(map, create, ci ? map->hit_ci : map->hit,
-                              selected_misses, ops);
+                              random ? random_misses : selected_misses, ops);
     case OP_REMOVE:
     case OP_REFILL:
         return measure_replacement(map, ci, ops, op == OP_REFILL);
@@ -406,13 +414,17 @@ int main(int argc, char **argv)
     } else {
         fputs("map,scenario,count,mode,load_factor\n", stdout);
     }
-    static const size_t counts[] = {32, 64, 128, 256, 32, 64, 128};
-    static const char *scenarios[] = {"reserved", "reserved", "reserved",
-                                     "growth-allocated",
-                                     "removal", "removal", "removal"};
-    enum { GROWTH = 3, REMOVAL = 4 };
-    size_t last = growth_only || metadata_only ? GROWTH + 1 :
-                                   sizeof(counts) / sizeof(counts[0]);
+    enum { RESERVED, GROWTH, REMOVAL };
+    static const char *const scenarios[] = {"reserved", "growth-allocated", "removal"};
+    static const struct {
+        size_t count;
+        int scenario;
+    } cases[] = {
+        {32, RESERVED}, {64, RESERVED}, {128, RESERVED},
+        {512, RESERVED}, {1024, RESERVED}, {8192, RESERVED},
+        {256, GROWTH}, {512, GROWTH}, {1024, GROWTH}, {8192, GROWTH},
+        {32, REMOVAL}, {64, REMOVAL}, {128, REMOVAL}
+    };
     for (size_t m = 0; m < sizeof(maps) / sizeof(maps[0]); m++) {
         const hashmap_t *map = &maps[m];
         if (only && strcmp(only, map->id) != 0) {
@@ -428,18 +440,29 @@ int main(int argc, char **argv)
         if (!metadata_only) {
             fputs("map,scenario,count,mode,operation,samples,iterations,mean_ns,stddev_ns,container_bytes,growths,load_factor,rciw,target_rciw\n", out);
         }
-        for (size_t s = growth_only ? GROWTH : 0; s < last; s++) {
-            key_count = counts[s];
-            scenario = scenarios[s];
-            if (s >= REMOVAL) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            int growth = cases[c].scenario == GROWTH;
+            int removal = cases[c].scenario == REMOVAL;
+            if ((growth_only && !growth) || (metadata_only && removal)) {
+                continue;
+            }
+            key_count = cases[c].count;
+            scenario = scenarios[cases[c].scenario];
+            if (removal) {
                 prepare_removal();
+            } else if (key_count >= RANDOM_ORDER_KEYS) {
+                static size_t order[MAX_KEYS];
+                for (size_t i = 0; i < key_count; i++) {
+                    order[i] = i;
+                }
+                prepare_queries(order, key_count);
             }
             fprintf(stderr, "%s/%s %s %zu keys: starting\n",
                     map->name(), BENCH_VARIANT, scenario, key_count);
             for (int ci = 0; ci < 2; ci++) {
-                new_fn create = s != GROWTH ? (ci ? map->create_ci : map->create) :
-                                             (ci ? map->grow_ci : map->grow);
-                bench_case(out, map, create, ci, s >= REMOVAL);
+                new_fn create = growth ? (ci ? map->grow_ci : map->grow) :
+                                         (ci ? map->create_ci : map->create);
+                bench_case(out, map, create, ci, removal);
             }
         }
         if (!metadata_only) {

@@ -95,6 +95,20 @@ class ReportContractTests(unittest.TestCase):
         result = next(line for line in output.getvalue().splitlines() if line.startswith("| B "))
         self.assertEqual(result.split("|")[-2].strip(), "21")
 
+    def test_hashmap_overview_places_every_key_count_in_its_column(self):
+        rows = [{"map": name, "count": count, "operation": operation,
+                 "mean_ns": scale * count + offset}
+                for name, scale in (("A", 1), ("B", 2)) for count in (512, 32)
+                for offset, operation in enumerate(hashmaps.OPERATIONS)]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            hashmaps.render_overview(rows, [32, 512])
+        cells = [[cell.strip() for cell in line.split("|")[1:-1]]
+                 for line in output.getvalue().splitlines() if line.startswith(("| A", "| B"))]
+        self.assertEqual(cells, [["A", "33.00", "513.00"], ["B", "65.00", "1025.00"],
+                                 ["A", "34.00", "514.00"], ["B", "66.00", "1026.00"],
+                                 ["A", "35.00", "515.00"], ["B", "67.00", "1027.00"]])
+
     def test_hashmap_searches_after_removal_use_the_same_map_as_reference(self):
         def row(name, operation, mean, rciw=0):
             return {"id": name, "map": name, "operation": operation,

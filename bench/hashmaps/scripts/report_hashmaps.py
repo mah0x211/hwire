@@ -81,6 +81,18 @@ def render_operation(rows, operation):
             (" (unmet)" if r["rciw"] > 0.02 else "")]
            for r in group])
 
+def render_overview(rows, counts):
+    """Show how the mean time of every operation changes with the key count."""
+    names = list(dict.fromkeys(r["map"] for r in rows))
+    for operation in OPERATIONS[1:]:
+        means = {(r["map"], r["count"]): r["mean_ns"]
+                 for r in rows if r["operation"] == operation}
+        print(f"**{operation.capitalize()} "
+              f'({"ns/key" if operation == "insert" else "ns/lookup"})**\n')
+        table(["Map", *(f"{count} keys" for count in counts)],
+              [[name, *(f"{means[name, count]:.2f}" for count in counts)]
+               for name in names])
+
 def render_refilled(rows, operation):
     """Compare searches after removals with a map filled with the same pairs."""
     direct = {r["id"]: r for r in rows if r["operation"] == operation + "-without-removal"}
@@ -157,13 +169,13 @@ def render(rows):
     }
     scenario_summaries = {
         "reserved": (
-            "Store 32, 64 or 128 unique keys with storage reserved for the entire "
-            "dataset. Build includes initial allocation, initialization and all "
+            "Store unique keys with storage reserved for the entire dataset. Build includes initial allocation, initialization and all "
             "insertions; no capacity expansion occurs."
         ),
         "growth-allocated": (
-            "Grow from an initial reservation of 32 keys to 256 unique keys "
-            "with three additional extensions. Build includes initial allocation, "
+            "Grow from an initial reservation of 32 keys. hwire_table links another "
+            "segment and moves no pair, and its searches visit the segments in turn; "
+            "the other maps move and rehash their pairs into larger storage. Build includes initial allocation, "
             "initialization, insertion and expansion work, including ordinary "
             "heap allocations and any copying or rehashing."
         ),
@@ -192,6 +204,9 @@ def render(rows):
                 if scenario == "removal":
                     render_removal(group, counts)
                     continue
+                print("\n### Key Count Overview\n")
+                print("Mean times from the sections below.\n")
+                render_overview(group, counts)
                 for metric in metrics:
                     print(f"\n### {metric.capitalize()}\n")
                     print(METRIC_NOTES[metric] + "\n")

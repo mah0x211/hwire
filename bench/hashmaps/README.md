@@ -9,9 +9,19 @@ case-insensitive maps are measured separately. HTTP parsing is excluded.
 
 | Scenario | Keys | Initial reserve | Storage acquisition |
 |---|---:|---:|---|
-| Reserved | 32 / 64 / 128 | Same as key count | Before insert/lookup timing; included in build |
-| Growth, allocated | 256 | 32 | Standard library allocation |
+| Reserved | 32 / 64 / 128 / 512 / 1024 / 8192 | Same as key count | Before insert/lookup timing; included in build |
+| Growth, allocated | 256 / 512 / 1024 / 8192 | 32 | Standard library allocation |
 | Removal | 25 / 51 / 102 | 32 / 64 / 128 | Before removal timing |
+
+A request has few headers, and `hwire_table` is made for such small sets: one
+segment holds at most 32768 pairs, and its slots store only pair numbers.
+512 and more keys show the cost of this design, not an expected use. Their
+containers, keys and queries leave the L1 data cache, and with 8192 keys also
+a 512 KiB L2 cache.
+
+Growth starts with room for 32 keys. `hwire_table` links another segment and
+moves no pair; its searches visit the segments in turn. The other maps move and
+rehash their pairs into larger storage.
 
 Removal fills 80% of the reserve, removes a random half of the keys and inserts
 as many other keys:
@@ -24,11 +34,14 @@ as many other keys:
 
 The driver selects keys from the pre-generated
 [header corpus](../data/headers/headers_512.h). It removes ASCII-CI duplicates,
-then shuffles with seed 42 and takes prefixes without replacement. Every map,
-mode and sample uses the same sets. Key/value slices borrow immutable corpus
+then shuffles with seed 42 and takes prefixes without replacement. Synthetic
+names, `X-` and 6–22 random letters, follow the 496 distinct corpus names. Every
+map, mode and sample uses the same sets. Key/value slices borrow immutable corpus
 storage. Hit queries use separate buffers; CI queries swap ASCII casing.
 Miss keys use the corpus's first-byte replacement. This controls key sizes
 without claiming to reproduce the frequency of headers in browser traffic.
+Searches visit 512 and more keys in random order; the order of insertion would
+favor maps that store the pairs in this order.
 
 Adapter code contains storage operations only, with no
 timers, samples or result validation.
@@ -200,7 +213,7 @@ void *name_hashmap_new_ci(size_t capacity);
  * and Hit/Miss timing. Allocation and initialization triggered by pushes are
  * inside both Build and Insert timing.
  *
- * @param final_capacity Final number of unique keys: currently 256.
+ * @param final_capacity Final number of unique keys.
  * @return An owned context released by name_hashmap_free, or NULL on failure.
  */
 void *name_hashmap_new_growth_exact(size_t final_capacity);
@@ -211,7 +224,7 @@ void *name_hashmap_new_growth_exact(size_t final_capacity);
  * with CI hashing/equality and only the required CI index storage.
  * Called at the same points and with the same timing as new_growth_exact.
  *
- * @param final_capacity Final number of unique keys: currently 256.
+ * @param final_capacity Final number of unique keys.
  * @return An owned context released by name_hashmap_free, or NULL on failure.
  */
 void *name_hashmap_new_growth_ci(size_t final_capacity);
@@ -327,7 +340,7 @@ double name_hashmap_loadfactor(const void *context);
  * excluded; an extension can involve multiple allocation calls.
  *
  * @param context Fully populated map.
- * @return Zero for Reserved Capacity, three for the current Growth workload.
+ * @return Zero for Reserved Capacity, otherwise the number of extensions.
  */
 size_t name_hashmap_growths(const void *context);
 ```
@@ -463,7 +476,7 @@ while retaining insertion order and duplicate values.
 
 Only index slot capacity differs between configurations. Every pair array is
 filled completely; slot loads are 50%, 25% and 12.5% respectively. Growth uses
-32+32+64+128 entries: the initial segment plus three extensions. Linked tables
+32+32+64+… entries: the initial segment, then extensions that double the total. Linked tables
 report aggregate slot load. Each KV is stored once in the pair array, and the
 hash may be inlined.
 
