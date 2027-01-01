@@ -86,6 +86,16 @@ extern "C" int cc_hashmap_push(void *ctx, const hwire_kv_pair_t *pair)
                          (cc_key_t{pair->key.ptr, pair->key.len, map->ci}),
                          *pair) != nullptr;
 }
+extern "C" int cc_hashmap_remove(void *ctx, const char *key, size_t len)
+{
+    auto *map = static_cast<cc_hashmap_t *>(ctx);
+    return erase(&map->values, (cc_key_t{key, len, false}));
+}
+extern "C" int cc_hashmap_remove_ci(void *ctx, const char *key, size_t len)
+{
+    auto *map = static_cast<cc_hashmap_t *>(ctx);
+    return erase(&map->values, (cc_key_t{key, len, true}));
+}
 extern "C" const hwire_kv_pair_t *cc_hashmap_get(const void *ctx, const char *key, size_t len)
 {
     auto *map = const_cast<cc_hashmap_t *>(static_cast<const cc_hashmap_t *>(ctx));

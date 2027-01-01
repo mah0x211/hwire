@@ -129,6 +129,18 @@ int hwire_hashmap_push(void *ctx, const hwire_kv_pair_t *data)
     return hwire_table_push(&map->table, data) == HWIRE_TABLE_OK;
 }
 
+int hwire_hashmap_remove(void *ctx, const char *key, size_t len)
+{
+    hwire_hashmap_t *map = ctx;
+    return hwire_table_remove(&map->table, key, len) != 0;
+}
+
+int hwire_hashmap_remove_ci(void *ctx, const char *key, size_t len)
+{
+    hwire_hashmap_t *map = ctx;
+    return hwire_table_remove_ci(&map->table, key, len) != 0;
+}
+
 const hwire_kv_pair_t *hwire_hashmap_get(const void *ctx, const char *key,
                                          size_t len)
 {

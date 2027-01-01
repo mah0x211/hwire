@@ -16,6 +16,8 @@ typedef size_t (*stat_fn)(const void *);
 typedef double (*loadfactor_fn)(const void *);
 typedef void (*populate_fn)(void *, size_t);
 typedef double (*lookup_fn)(const void *, const hwire_str_t *, size_t, size_t);
+typedef void (*push_fn)(void *, const hwire_kv_pair_t *, size_t);
+typedef void (*remove_fn)(void *, const hwire_str_t *, size_t);
 typedef struct {
     const char *id;
     const char *(*name)(void);
@@ -26,6 +28,9 @@ typedef struct {
     stat_fn growths;
     populate_fn populate;
     lookup_fn hit, hit_ci;
+    push_fn push;
+    remove_fn remove, remove_ci;
+    lookup_fn search, search_ci;
 } hashmap_t;
 typedef struct {
     size_t bytes, growths;
@@ -36,6 +41,17 @@ static int quick, metadata_only;
 static const char *scenario;
 static size_t key_count;
 static double timer_overhead;
+
+/* Removal workload, prepared for the current capacity. */
+static size_t filled, replaced;
+static hwire_kv_pair_t refilled_pairs[MAX_KEYS];
+static hwire_str_t removed_keys[MAX_KEYS], removed_ci_keys[MAX_KEYS];
+
+/* Queries in random order. Reading many keys in the order of their insertion
+ * would favor maps that store the pairs in this order. */
+enum { RANDOM_ORDER_KEYS = 512 };
+static hwire_str_t random_hits[MAX_KEYS], random_ci_hits[MAX_KEYS];
+static hwire_str_t random_misses[MAX_KEYS];
 
 static inline double now_ns(void)
 {
@@ -63,9 +79,41 @@ static void wrapper(void *ctx, size_t count) \
         operation(ctx, &selected_pairs[i]); \
     } \
 }
+#define BENCH_DIRECT_PUSH(wrapper, operation) \
+static void wrapper(void *ctx, const hwire_kv_pair_t *pairs, size_t count) \
+{ \
+    for (size_t i = 0; i < count; i++) { \
+        operation(ctx, &pairs[i]); \
+    } \
+}
+#define BENCH_DIRECT_REMOVE(wrapper, operation) \
+static void wrapper(void *ctx, const hwire_str_t *keys, size_t count) \
+{ \
+    for (size_t i = 0; i < count; i++) { \
+        operation(ctx, keys[i].ptr, keys[i].len); \
+    } \
+}
+/* Like BENCH_DIRECT_LOOKUP, for any number of keys. ops is a multiple of it. */
+#define BENCH_DIRECT_SEARCH(wrapper, operation) \
+static double wrapper(const void *ctx, const hwire_str_t *query, size_t count, size_t ops) \
+{ \
+    uintptr_t result = 0; \
+    double start = now_ns(); \
+    for (size_t done = 0; done < ops; done += count) { \
+        for (size_t i = 0; i < count; i++) { \
+            result ^= (uintptr_t)operation(ctx, query[i].ptr, query[i].len); \
+        } \
+    } \
+    double elapsed = now_ns() - start - timer_overhead; \
+    sink ^= result; \
+    return elapsed / (double)ops; \
+}
 #include "maplist.c"
 #undef BENCH_DIRECT_LOOKUP
 #undef BENCH_DIRECT_POPULATE
+#undef BENCH_DIRECT_PUSH
+#undef BENCH_DIRECT_REMOVE
+#undef BENCH_DIRECT_SEARCH
 
 static void *create_context(new_fn create)
 {
@@ -78,10 +126,14 @@ static void *create_context(new_fn create)
 }
 /* One untimed population records final metadata.
  * This does not inspect results or repeat key/value correctness comparisons. */
-static metadata_t prepare_case(const hashmap_t *map, new_fn create)
+static metadata_t prepare_case(const hashmap_t *map, new_fn create, int removal)
 {
     void *ctx = create_context(create);
-    map->populate(ctx, key_count);
+    if (removal) {
+        map->push(ctx, refilled_pairs, filled);
+    } else {
+        map->populate(ctx, key_count);
+    }
     metadata_t info = {
         .bytes = map->bytes(ctx),
         .loadfactor = map->loadfactor(ctx),
@@ -121,12 +173,103 @@ static double measure_build(const hashmap_t *map, new_fn create, size_t ops,
     }
     return elapsed / (double)(include_initial ? batches : batches * key_count);
 }
-static size_t sample_ops(double ns_per_key)
+static void shuffle(size_t *order, size_t count)
 {
-    double batches = ceil(SAMPLE_NS / (ns_per_key * (double)key_count));
-    size_t limit = MAX_OPS / key_count;
+    uint32_t seed = 42;
+    for (size_t i = count; i > 1; i--) {
+        size_t j = input_random(&seed) % i;
+        size_t tmp = order[i - 1];
+        order[i - 1] = order[j];
+        order[j] = tmp;
+    }
+}
+static void prepare_queries(size_t *order, size_t count)
+{
+    shuffle(order, count);
+    for (size_t i = 0; i < count; i++) {
+        random_hits[i] = selected_hits[order[i]];
+        random_ci_hits[i] = selected_ci_hits[order[i]];
+        random_misses[i] = selected_misses[order[i]];
+    }
+}
+/* Fill 80% of the capacity, remove a random half and add as many other keys.
+ * Every map and sample uses the same keys in the same order. */
+static void prepare_removal(void)
+{
+    size_t order[MAX_KEYS];
+    int removed[MAX_KEYS] = {0};
+    size_t n = 0;
+
+    filled = key_count * 4 / 5;
+    replaced = filled / 2;
+    for (size_t i = 0; i < filled; i++) {
+        order[i] = i;
+    }
+    shuffle(order, filled);
+    for (size_t i = 0; i < replaced; i++) {
+        removed[order[i]] = 1;
+        removed_keys[i] = selected_hits[order[i]];
+        removed_ci_keys[i] = selected_ci_hits[order[i]];
+    }
+    for (size_t i = 0; i < filled + replaced; i++) {
+        if (!removed[i]) {
+            refilled_pairs[n] = selected_pairs[i];
+            order[n++] = i;
+        }
+    }
+    prepare_queries(order, n);
+}
+/* Time removals, or the insertions that follow them. */
+static double measure_replacement(const hashmap_t *map, int ci, size_t ops,
+                                  int insert)
+{
+    remove_fn remove = ci ? map->remove_ci : map->remove;
+    const hwire_str_t *keys = ci ? removed_ci_keys : removed_keys;
+    size_t batches = ops / replaced;
+    double elapsed = 0;
+    for (size_t i = 0; i < batches; i++) {
+        void *ctx = create_context(ci ? map->create_ci : map->create);
+        double start;
+        map->push(ctx, selected_pairs, filled);
+        if (insert) {
+            remove(ctx, keys, replaced);
+            start = now_ns();
+            map->push(ctx, &selected_pairs[filled], replaced);
+        } else {
+            start = now_ns();
+            remove(ctx, keys, replaced);
+        }
+        elapsed += now_ns() - start - timer_overhead;
+        map->destroy(ctx);
+    }
+    return elapsed / (double)(batches * replaced);
+}
+/* Search a map after removals, or one that is filled with the same pairs. */
+static double measure_refilled(const hashmap_t *map, int ci, size_t ops,
+                               int miss, int removal)
+{
+    const hwire_str_t *query = miss ? random_misses :
+                              ci ? random_ci_hits : random_hits;
+    void *ctx = create_context(ci ? map->create_ci : map->create);
+    if (removal) {
+        map->push(ctx, selected_pairs, filled);
+        (ci ? map->remove_ci : map->remove)(
+            ctx, ci ? removed_ci_keys : removed_keys, replaced);
+        map->push(ctx, &selected_pairs[filled], replaced);
+    } else {
+        map->push(ctx, refilled_pairs, filled);
+    }
+    double value = (ci ? map->search_ci : map->search)(ctx, query, filled, ops);
+    map->destroy(ctx);
+    return value;
+}
+/* batch is the number of keys in one pass of the operation. */
+static size_t sample_ops(double ns_per_key, size_t batch)
+{
+    double batches = ceil(SAMPLE_NS / (ns_per_key * (double)batch));
+    size_t limit = MAX_OPS / batch;
     if (quick) {
-        return key_count * 4;
+        return batch * 4;
     }
     if (batches < 1) {
         batches = 1;
@@ -134,7 +277,7 @@ static size_t sample_ops(double ns_per_key)
     if (batches > (double)limit) {
         batches = (double)limit;
     }
-    return (size_t)batches * key_count;
+    return (size_t)batches * batch;
 }
 static void progress(const hashmap_t *map, int ci, const char *operation,
                      const bench_stats_t *stats)
@@ -150,28 +293,71 @@ static void progress(const hashmap_t *map, int ci, const char *operation,
     fputc('\n', stderr);
     fflush(stderr);
 }
-static void bench_case(FILE *out, const hashmap_t *map, new_fn create, int ci)
+enum {
+    OP_BUILD,
+    OP_INSERT,
+    OP_HIT,
+    OP_MISS,
+    OP_REMOVE,
+    OP_REFILL,
+    OP_HIT_REFILLED,
+    OP_MISS_REFILLED,
+    OP_HIT_DIRECT,
+    OP_MISS_DIRECT,
+    OP_COUNT
+};
+static const char *const operations[OP_COUNT] = {
+    "build", "insert", "hit", "miss",
+    "remove", "insert-after-removal",
+    "hit-after-removal", "miss-after-removal",
+    "hit-without-removal", "miss-without-removal"
+};
+static double measure(const hashmap_t *map, new_fn create, int ci, size_t op,
+                      size_t ops)
 {
-    metadata_t info = prepare_case(map, create);
+    int random = key_count >= RANDOM_ORDER_KEYS;
+    switch (op) {
+    case OP_BUILD:
+    case OP_INSERT:
+        return measure_build(map, create, ops, op == OP_BUILD);
+    case OP_HIT:
+        return measure_lookup(map, create, ci ? map->hit_ci : map->hit,
+                              random ? (ci ? random_ci_hits : random_hits) :
+                                       (ci ? selected_ci_hits : selected_hits),
+                              ops);
+    case OP_MISS:
+        return measure_lookup(map, create, ci ? map->hit_ci : map->hit,
+                              random ? random_misses : selected_misses, ops);
+    case OP_REMOVE:
+    case OP_REFILL:
+        return measure_replacement(map, ci, ops, op == OP_REFILL);
+    default:
+        return measure_refilled(map, ci, ops,
+                                op == OP_MISS_REFILLED || op == OP_MISS_DIRECT,
+                                op < OP_HIT_DIRECT);
+    }
+}
+static void bench_case(FILE *out, const hashmap_t *map, new_fn create, int ci,
+                       int removal)
+{
+    metadata_t info = prepare_case(map, create, removal);
     if (metadata_only) {
         fprintf(out, "%s,%s,%zu,%s,%.17g\n", map->name(), scenario, key_count,
                 ci ? "case-insensitive" : "case-sensitive", info.loadfactor);
         return;
     }
-    static const char *operations[] = {"build", "insert", "hit", "miss"};
-    for (size_t op = 0; op < 4; op++) {
+    for (size_t op = removal ? OP_REMOVE : OP_BUILD;
+         op < (removal ? OP_COUNT : OP_REMOVE); op++) {
         bench_stats_t stats = {0};
-        const hwire_str_t *query = op == 3 ? selected_misses :
-                                  ci ? selected_ci_hits : selected_hits;
-        lookup_fn find = ci ? map->hit_ci : map->hit;
-        size_t pilot_ops = quick ? key_count * 4 : PILOT_OPS;
-        double pilot = op < 2 ? measure_build(map, create, pilot_ops, op == 0) :
-                               measure_lookup(map, create, find, query, pilot_ops);
-        size_t ops = sample_ops(op == 0 ? pilot / (double)key_count : pilot);
+        size_t batch = op < OP_REMOVE       ? key_count :
+                       op < OP_HIT_REFILLED ? replaced :
+                                              filled;
+        size_t pilot_ops = quick ? batch * 4 : PILOT_OPS / batch * batch;
+        double pilot = measure(map, create, ci, op, pilot_ops);
+        size_t ops = sample_ops(op == OP_BUILD ? pilot / (double)key_count : pilot,
+                                batch);
         do {
-            double value = op < 2 ? measure_build(map, create, ops, op == 0) :
-                                   measure_lookup(map, create, find, query, ops);
-            bench_stats_add(&stats, value);
+            bench_stats_add(&stats, measure(map, create, ci, op, ops));
             if (!quick && stats.count >= MIN_SAMPLES &&
                 (stats.count - MIN_SAMPLES) % SAMPLE_STEP == 0) {
                 progress(map, ci, operations[op], &stats);
@@ -228,9 +414,17 @@ int main(int argc, char **argv)
     } else {
         fputs("map,scenario,count,mode,load_factor\n", stdout);
     }
-    static const size_t counts[] = {32, 64, 128, 256};
-    static const char *scenarios[] = {"reserved", "reserved", "reserved",
-                                     "growth-allocated"};
+    enum { RESERVED, GROWTH, REMOVAL };
+    static const char *const scenarios[] = {"reserved", "growth-allocated", "removal"};
+    static const struct {
+        size_t count;
+        int scenario;
+    } cases[] = {
+        {32, RESERVED}, {64, RESERVED}, {128, RESERVED},
+        {512, RESERVED}, {1024, RESERVED}, {8192, RESERVED},
+        {256, GROWTH}, {512, GROWTH}, {1024, GROWTH}, {8192, GROWTH},
+        {32, REMOVAL}, {64, REMOVAL}, {128, REMOVAL}
+    };
     for (size_t m = 0; m < sizeof(maps) / sizeof(maps[0]); m++) {
         const hashmap_t *map = &maps[m];
         if (only && strcmp(only, map->id) != 0) {
@@ -246,15 +440,29 @@ int main(int argc, char **argv)
         if (!metadata_only) {
             fputs("map,scenario,count,mode,operation,samples,iterations,mean_ns,stddev_ns,container_bytes,growths,load_factor,rciw,target_rciw\n", out);
         }
-        for (size_t s = growth_only ? 3 : 0; s < sizeof(counts) / sizeof(counts[0]); s++) {
-            key_count = counts[s];
-            scenario = scenarios[s];
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            int growth = cases[c].scenario == GROWTH;
+            int removal = cases[c].scenario == REMOVAL;
+            if ((growth_only && !growth) || (metadata_only && removal)) {
+                continue;
+            }
+            key_count = cases[c].count;
+            scenario = scenarios[cases[c].scenario];
+            if (removal) {
+                prepare_removal();
+            } else if (key_count >= RANDOM_ORDER_KEYS) {
+                static size_t order[MAX_KEYS];
+                for (size_t i = 0; i < key_count; i++) {
+                    order[i] = i;
+                }
+                prepare_queries(order, key_count);
+            }
             fprintf(stderr, "%s/%s %s %zu keys: starting\n",
                     map->name(), BENCH_VARIANT, scenario, key_count);
             for (int ci = 0; ci < 2; ci++) {
-                new_fn create = s < 3 ? (ci ? map->create_ci : map->create) :
-                                       (ci ? map->grow_ci : map->grow);
-                bench_case(out, map, create, ci);
+                new_fn create = growth ? (ci ? map->grow_ci : map->grow) :
+                                         (ci ? map->create_ci : map->create);
+                bench_case(out, map, create, ci, removal);
             }
         }
         if (!metadata_only) {

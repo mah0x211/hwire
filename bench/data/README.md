@@ -32,8 +32,9 @@ Fill the remainder with `X-` plus 6–22 random lowercase ASCII letters, rejecti
 case-insensitive collisions. Shuffle the complete input with the same fixed
 seed. Lookup hits use separate buffers; misses replace the first byte with `!`
 and CI hits swap ASCII case. The hashmap driver deduplicates field names under
-ASCII case folding, shuffles them with seed 42 and selects 32, 64, 128 or 256
-unique keys without replacement. Every selected key receives equal lookup
+ASCII case folding, shuffles them with seed 42 and selects unique keys without
+replacement. It generates further synthetic `X-` names by the same rule for
+workloads that need more than 496 keys. Every selected key receives equal lookup
 frequency; the corpus's additional duplicate pairs are excluded from these
 workloads. Values are synthetic identifiers; their content is not examined
 in timed operations.

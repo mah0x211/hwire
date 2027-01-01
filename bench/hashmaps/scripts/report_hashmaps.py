@@ -12,7 +12,7 @@ from report_common import environment, publish_readme, report_failures, render a
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = ROOT / "results/storage"
-SCENARIOS = ("reserved", "growth-allocated")
+SCENARIOS = ("reserved", "growth-allocated", "removal")
 MODES = ("case-sensitive", "case-insensitive")
 OPERATIONS = ("build", "insert", "hit", "miss")
 METRIC_NOTES = {
@@ -21,6 +21,8 @@ METRIC_NOTES = {
     "insert": "Insertions only; initial setup is excluded and insertion-triggered expansion is included.",
     "hit": "Successful searches in the fully populated map, with equal frequency for each selected key.",
     "miss": "Unsuccessful searches in the fully populated map using the prepared miss keys.",
+    "remove": "Removals by key, in random order.",
+    "insert-after-removal": "Insertions of as many other keys as were removed.",
 }
 
 def load_results(directory):
@@ -70,7 +72,7 @@ def render_operation(rows, operation):
     group = sorted((r for r in rows if r["operation"] == operation),
                    key=lambda r: r["mean_ns"])
     baseline = group[0]["mean_ns"]
-    unit = "ns/table" if operation == "build" else "ns/key" if operation == "insert" else "ns/lookup"
+    unit = "ns/table" if operation == "build" else "ns/lookup" if operation in ("hit", "miss") else "ns/key"
     table(["Map", f"Mean ± SD ({unit})", "Relative", "Mops/s", "Samples", "RCIW"],
           [[r["map"], f'{r["mean_ns"]:.2f} ±{r["stddev_ns"]:.2f}',
             f'{r["mean_ns"]/baseline:.2f}×',
@@ -78,6 +80,54 @@ def render_operation(rows, operation):
             "—" if r["rciw"] is None else f'{r["rciw"]*100:.2f}%' +
             (" (unmet)" if r["rciw"] > 0.02 else "")]
            for r in group])
+
+def render_overview(rows, counts):
+    """Show how the mean time of every operation changes with the key count."""
+    names = list(dict.fromkeys(r["map"] for r in rows))
+    for operation in OPERATIONS[1:]:
+        means = {(r["map"], r["count"]): r["mean_ns"]
+                 for r in rows if r["operation"] == operation}
+        print(f"**{operation.capitalize()} "
+              f'({"ns/key" if operation == "insert" else "ns/lookup"})**\n')
+        table(["Map", *(f"{count} keys" for count in counts)],
+              [[name, *(f"{means[name, count]:.2f}" for count in counts)]
+               for name in names])
+
+def render_refilled(rows, operation):
+    """Compare searches after removals with a map filled with the same pairs."""
+    direct = {r["id"]: r for r in rows if r["operation"] == operation + "-without-removal"}
+    group = sorted((r for r in rows if r["operation"] == operation + "-after-removal"),
+                   key=lambda r: r["mean_ns"])
+    baseline = group[0]["mean_ns"]
+    values = []
+    for r in group:
+        other = direct[r["id"]]
+        unmet = any(x["rciw"] is not None and x["rciw"] > 0.02 for x in (r, other))
+        values.append([r["map"] + (" †" if unmet else ""),
+                       f'{r["mean_ns"]:.2f} ±{r["stddev_ns"]:.2f}',
+                       f'{r["mean_ns"]/baseline:.2f}×',
+                       f'{other["mean_ns"]:.2f} ±{other["stddev_ns"]:.2f}',
+                       f'{100*(r["mean_ns"]/other["mean_ns"]-1):+.1f}%'])
+    table(["Map", "After removal (ns/lookup)", "Relative",
+           "Without removal (ns/lookup)", "Change"], values)
+
+def render_removal(group, counts):
+    for operation, title in (("remove", "Remove"),
+                             ("insert-after-removal", "Insert After Removal")):
+        print(f"\n### {title}\n")
+        print(METRIC_NOTES[operation] + "\n")
+        for count in counts:
+            print(f"**Capacity {count}**\n")
+            render_operation([r for r in group if r["count"] == count], operation)
+    for operation in ("hit", "miss"):
+        print(f"\n### {operation.capitalize()} After Removal\n")
+        print(("Successful" if operation == "hit" else "Unsuccessful") +
+              " searches after the removals and insertions, and in a map that was "
+              "filled with the same pairs without a removal. † marks an input with "
+              "unmet Target RCIW.\n")
+        for count in counts:
+            print(f"**Capacity {count}**\n")
+            render_refilled([r for r in group if r["count"] == count], operation)
 
 def render_total_cost(rows, operation):
     builds = {r["id"]: r for r in rows if r["operation"] == "build"}
@@ -115,18 +165,24 @@ def render(rows):
     scenario_titles = {
         "reserved": "Reserved Capacity",
         "growth-allocated": "Allocated Growth",
+        "removal": "Removal",
     }
     scenario_summaries = {
         "reserved": (
-            "Store 32, 64 or 128 unique keys with storage reserved for the entire "
-            "dataset. Build includes initial allocation, initialization and all "
+            "Store unique keys with storage reserved for the entire dataset. Build includes initial allocation, initialization and all "
             "insertions; no capacity expansion occurs."
         ),
         "growth-allocated": (
-            "Grow from an initial reservation of 32 keys to 256 unique keys "
-            "with three additional extensions. Build includes initial allocation, "
+            "Grow from an initial reservation of 32 keys. hwire_table links another "
+            "segment and moves no pair, and its searches visit the segments in turn; "
+            "the other maps move and rehash their pairs into larger storage. Build includes initial allocation, "
             "initialization, insertion and expansion work, including ordinary "
             "heap allocations and any copying or rehashing."
+        ),
+        "removal": (
+            "Fill 80% of the reserved capacity, remove a random half of the keys "
+            "and insert the same number of other keys. Every map removes and "
+            "inserts the same keys in the same order."
         ),
     }
     for variant in sorted({r["variant"] for r in rows}):
@@ -145,6 +201,12 @@ def render(rows):
                 print("Cleanup runs outside all timed intervals.\n")
                 metrics = ("memory", *OPERATIONS)
                 counts = sorted({r["count"] for r in group})
+                if scenario == "removal":
+                    render_removal(group, counts)
+                    continue
+                print("\n### Key Count Overview\n")
+                print("Mean times from the sections below.\n")
+                render_overview(group, counts)
                 for metric in metrics:
                     print(f"\n### {metric.capitalize()}\n")
                     print(METRIC_NOTES[metric] + "\n")
