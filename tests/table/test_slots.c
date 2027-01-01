@@ -17,6 +17,17 @@ static const hwire_table_mode_t modes[] = {
     HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE,
 };
 
+/* Only a removal may write the insertion order at the end of the index. */
+static void assert_order_unused(const hwire_table_t *table,
+                                hwire_table_index_t marker)
+{
+    const hwire_table_index_t *order =
+        table->index + get_index_base_count(table);
+    for (size_t i = 0; i < 2u * (size_t)table->capacity; ++i) {
+        assert(order[i] == marker);
+    }
+}
+
 static void test_layout(hwire_table_slots_capacity_t slots_capacity,
                         hwire_table_mode_t mode)
 {
@@ -35,9 +46,9 @@ static void test_layout(hwire_table_slots_capacity_t slots_capacity,
             HWIRE_TABLE_INDEX_CAPACITY(PAIRS, slots_capacity);
     size_t expected_slots = PAIRS * (size_t)slots_capacity;
     assert(HWIRE_TABLE_INDEX_FACTOR(slots_capacity) ==
-           (size_t)slots_capacity + 2u);
+           (size_t)slots_capacity + 4u);
     assert(HWIRE_TABLE_INDEX_BOTH_FACTOR(slots_capacity) ==
-           2u * ((size_t)slots_capacity + 2u));
+           2u * ((size_t)slots_capacity + 2u) + 2u);
     for (size_t i = 0; i < sizeof(storage) / sizeof(storage[0]); ++i) {
         storage[i] = marker;
     }
@@ -52,10 +63,12 @@ static void test_layout(hwire_table_slots_capacity_t slots_capacity,
                             slots_capacity) == HWIRE_TABLE_OK);
     assert(table.mask == expected_slots - 1u);
     assert(get_index_slot_count(&table) == expected_slots);
-    assert(get_index_base_count(&table) == count);
+    /* Initialization leaves the insertion order at the end alone. */
+    size_t zeroed = count - 2u * PAIRS;
+    assert(get_index_base_count(&table) == zeroed);
     assert(memcmp(before, entries, sizeof(before)) == 0);
     for (size_t i = 0; i < count; ++i) {
-        assert(storage[i + 1u] == 0);
+        assert(storage[i + 1u] == (i < zeroed ? 0 : marker));
     }
     assert(storage[0] == marker && storage[count + 1u] == marker);
 
@@ -102,6 +115,12 @@ static void test_layout(hwire_table_slots_capacity_t slots_capacity,
     };
     assert(hwire_table_push(&table, &extra) == HWIRE_TABLE_EFULL);
     assert(storage[0] == marker && storage[count + 1u] == marker);
+    assert(hwire_table_remove(&table, "full", 4) == 0);
+    assert(hwire_table_remove_ci(&table, "full", 4) == 0);
+    assert(
+        hwire_table_remove_at(&table, &(hwire_table_iter_t){.table = NULL}) ==
+        HWIRE_TABLE_EINVAL);
+    assert_order_unused(&table, marker);
 
     assert(hwire_table_init(&table, &table.key, mode, entries, PAIRS,
                             storage + 1, slots_capacity) == HWIRE_TABLE_OK);
@@ -147,7 +166,9 @@ static void test_link_reset(hwire_table_slots_capacity_t root_slots,
         mode == (HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE) ?
             HWIRE_TABLE_INDEX_BOTH_CAPACITY(2, child_slots) :
             HWIRE_TABLE_INDEX_CAPACITY(2, child_slots);
-    child_index[0] = child_index[count + 1u] = UINT16_C(0x5a5a);
+    for (size_t i = 0; i < sizeof(child_index) / sizeof(child_index[0]); ++i) {
+        child_index[i] = UINT16_C(0x5a5a);
+    }
     hwire_table_key_init(&key, 42);
     assert(hwire_table_init(&root, &key, mode, root_entries, 1, root_index,
                             root_slots) == HWIRE_TABLE_OK);
@@ -169,13 +190,14 @@ static void test_link_reset(hwire_table_slots_capacity_t root_slots,
     assert(child.mode == mode && child.len == 0);
     assert(memcmp(&root.key, &child.key, sizeof(root.key)) == 0);
     assert(memcmp(before, child_entries, sizeof(before)) == 0);
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count - 4u; ++i) {
         assert(child_index[i + 1u] == 0);
     }
     assert(child_index[0] == UINT16_C(0x5a5a));
     assert(child_index[count + 1u] == UINT16_C(0x5a5a));
     pair.key = (hwire_str_t){.ptr = "foo", .len = 3};
     assert(hwire_table_push(&root, &pair) == HWIRE_TABLE_OK);
+    assert_order_unused(&child, UINT16_C(0x5a5a));
     hwire_table_iter_t iter = {.table = NULL};
     if (mode & HWIRE_TABLE_CASE_SENSITIVE) {
         assert(hwire_table_get(&root, "foo", 3, &iter) == &root_entries[0]);

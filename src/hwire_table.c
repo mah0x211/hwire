@@ -1,7 +1,25 @@
 #include "hwire_table.h"
 #include <string.h>
 
+/** Keep a function that only tables with removals need out of its callers.
+ * Otherwise it, or the additional calls of a shared function, can make the
+ * compiler generate slower code for lookups and pushes. COLD also marks the
+ * call as unlikely. */
+#if defined(_MSC_VER)
+# define NOINLINE __declspec(noinline)
+# define COLD
+#elif defined(__GNUC__) || defined(__clang__)
+# define NOINLINE __attribute__((noinline))
+# define COLD     __attribute__((cold))
+#else
+# define NOINLINE
+# define COLD
+#endif
+
 #define EMPTY UINT16_C(0)
+
+/** Predecessor of the first pair in order. No entry has this index. */
+#define NO_ENTRY UINT16_MAX
 
 enum {
     /* Duplicate-next and duplicate-tail each occupy N references. */
@@ -75,6 +93,26 @@ static inline hwire_table_index_t *get_next_index_ci(const hwire_table_t *table)
 }
 
 typedef hwire_table_index_t *(*get_next_index_fn)(const hwire_table_t *table);
+
+/** Return the index of the following pair for every entry. The order is only
+ * stored after a removal and ends at table->len. */
+static inline hwire_table_index_t *get_order_next(const hwire_table_t *table)
+{
+    return table->index + get_index_base_count(table);
+}
+
+/** Return the index of the preceding pair for every entry. Removed entries hold
+ * the free list instead. */
+static inline hwire_table_index_t *get_order_prev(const hwire_table_t *table)
+{
+    return get_order_next(table) + table->capacity;
+}
+
+/** Return the index of the first pair, or table->len if there is none. */
+static inline size_t get_first_entry(const hwire_table_t *table)
+{
+    return table->first ? table->first - 1u : 0u;
+}
 
 /** Fold ASCII uppercase only; preserve NUL and all non-ASCII bytes. */
 static inline unsigned char fold(unsigned char c)
@@ -260,8 +298,9 @@ void hwire_table_key_init(hwire_table_key_t *key, uint64_t seed)
 }
 
 /**
- * Validate both caller-owned arrays before any write. Zero the complete index
- * storage selected by the indexing mode in one call. All references use index +
+ * Validate both caller-owned arrays before any write. Zero the slots and
+ * duplicate chains selected by the indexing mode in one call; the insertion
+ * order behind them is only valid after a removal. All references use index +
  * 1, so zero is both the empty-slot and chain-end sentinel. Copy the key first
  * because it may refer to the prior descriptor. Slot capacity is a supported
  * power-of-two multiplier; the bounded pair capacity keeps index sizes and
@@ -293,9 +332,10 @@ hwire_table_code_t hwire_table_init(hwire_table_t *table,
     /* Copy before modifying the table: key may point into the old table. */
     hwire_table_key_t key_copy = *key;
     size_t count =
-        mode == (HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE) ?
-            HWIRE_TABLE_INDEX_BOTH_CAPACITY(capacity, slots_capacity) :
-            HWIRE_TABLE_INDEX_CAPACITY(capacity, slots_capacity);
+        capacity * ((size_t)slots_capacity + INDEX_CHAIN_COUNT_FACTOR);
+    if (mode == (HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE)) {
+        count *= INDEX_BOTH_COUNT_FACTOR;
+    }
     memset(index, 0, count * sizeof(*index));
 
     table->entries  = entries;
@@ -305,6 +345,7 @@ hwire_table_code_t hwire_table_init(hwire_table_t *table,
     table->len      = 0;
     table->mask     = (uint32_t)(capacity * (size_t)slots_capacity - 1u);
     table->mode     = (uint16_t)mode;
+    table->first    = 0;
     table->next     = NULL;
     table->tail     = table;
     return HWIRE_TABLE_OK;
@@ -319,6 +360,7 @@ hwire_table_code_t hwire_table_link(hwire_table_t *table,
     if (!table || !next_table || next_table->next ||
         next_table->tail != next_table ||
         table->tail->len != table->tail->capacity ||
+        (table->tail->first && table->tail->free) ||
         ((table->mode ==
           (HWIRE_TABLE_CASE_SENSITIVE | HWIRE_TABLE_CASE_INSENSITIVE)) !=
          (next_table->mode ==
@@ -333,6 +375,7 @@ hwire_table_code_t hwire_table_link(hwire_table_t *table,
     next_table->key   = table->key;
     next_table->mode  = table->mode;
     next_table->len   = 0;
+    next_table->first = 0;
     table->tail->next = next_table;
     table->tail       = next_table;
     return HWIRE_TABLE_OK;
@@ -492,6 +535,42 @@ static inline void insert_index_cs(hwire_table_t *table,
     update_index(table, get_slot_index_cs(table), pos, head, index);
 }
 
+/** Store a pair as the last one in the entry of a removed pair. A new entry
+ * needs no order update, so this is only used when there is none left. */
+NOINLINE COLD static hwire_table_code_t
+push_free_entry(hwire_table_t *table, const hwire_kv_pair_t *kv)
+{
+    if (!table->first || !table->free) {
+        return HWIRE_TABLE_EFULL;
+    }
+
+    hwire_kv_pair_t pair      = *kv;
+    hwire_table_index_t *next = get_order_next(table);
+    hwire_table_index_t *prev = get_order_prev(table);
+    uint16_t index            = (uint16_t)(table->free - 1u);
+
+    table->free = prev[index];
+    if (table->last == NO_ENTRY) {
+        table->first = (uint16_t)(index + 1u);
+    } else {
+        next[table->last] = index;
+    }
+    prev[index] = table->last;
+    next[index] = table->len;
+    table->last = index;
+
+    table->entries[index] = pair;
+    if (table->mode & HWIRE_TABLE_CASE_SENSITIVE) {
+        get_next_index_cs(table)[index] = EMPTY;
+        insert_index_cs(table, &pair, index);
+    }
+    if (table->mode & HWIRE_TABLE_CASE_INSENSITIVE) {
+        get_next_index_ci(table)[index] = EMPTY;
+        return push_ci(table, &pair, index, get_slot_index_ci);
+    }
+    return HWIRE_TABLE_OK;
+}
+
 /** Store one pair, update its enabled indexes, and select the CI slot region.
  */
 hwire_table_code_t hwire_table_push(hwire_table_t *table,
@@ -504,7 +583,7 @@ hwire_table_code_t hwire_table_push(hwire_table_t *table,
 
     table = table->tail;
     if (table->len >= table->capacity) {
-        return HWIRE_TABLE_EFULL;
+        return push_free_entry(table, kv);
     }
 
     hwire_kv_pair_t pair = *kv;
@@ -514,7 +593,7 @@ hwire_table_code_t hwire_table_push(hwire_table_t *table,
 #define STORE_PAIR(table, index, pair)                                         \
     do {                                                                       \
         (table)->entries[index] = pair;                                        \
-        (table)->len            = (uint16_t)((index) + 1u);                      \
+        (table)->len            = (uint16_t)((index) + 1u);                    \
     } while (0)
 
     switch (table->mode) {
@@ -534,6 +613,269 @@ hwire_table_code_t hwire_table_push(hwire_table_t *table,
     }
 
 #undef STORE_PAIR
+}
+
+/** Empty a slot and move later slots of its probe sequence back, so that a
+ * search for their keys does not end at the empty one. */
+static inline void erase_slot(const hwire_table_t *table,
+                              hwire_table_index_t *slots, uint32_t empty,
+                              compute_bytes_hash_fn compute_bytes_hash)
+{
+    for (uint32_t pos = (empty + 1u) & table->mask; slots[pos] != EMPTY;
+         pos          = (pos + 1u) & table->mask) {
+        hwire_str_t key = table->entries[slots[pos] - 1u].key;
+        uint32_t home =
+            (uint32_t)compute_bytes_hash(&table->key, key.ptr, key.len);
+        /* A slot must not move in front of the bucket of its key. */
+        if (((pos - home) & table->mask) >= ((pos - empty) & table->mask)) {
+            slots[empty] = slots[pos];
+            empty        = pos;
+        }
+    }
+    slots[empty] = EMPTY;
+}
+
+/** Take an entry out of the insertion order and add it to the free list. Its
+ * next reference stays for iterators at the removed pair. */
+static void release_entry(hwire_table_t *table, uint16_t index)
+{
+    hwire_table_index_t *next = get_order_next(table);
+    hwire_table_index_t *prev = get_order_prev(table);
+
+    if (!table->first) {
+        /* So far the order is that of the entries. Unused ones follow. */
+        for (uint32_t i = 0; i < table->capacity; ++i) {
+            next[i] = (uint16_t)(i + 1u);
+            prev[i] = (uint16_t)(i - 1u);
+        }
+        table->first = 1u;
+        table->last  = (uint16_t)(table->capacity - 1u);
+        table->free  = 0;
+    }
+
+    uint16_t before = prev[index];
+    uint16_t after  = next[index];
+    if (before == NO_ENTRY) {
+        table->first = (uint16_t)(after + 1u);
+    } else {
+        next[before] = after;
+    }
+    if (after == table->capacity) {
+        table->last = before;
+    } else {
+        prev[after] = before;
+    }
+    prev[index] = table->free;
+    table->free = (uint16_t)(index + 1u);
+}
+
+/** Release all entries of a duplicate chain and return their number. Start with
+ * the last one: otherwise the order reference of a removed pair could lead to
+ * a pair of the same chain that is removed after it. */
+static size_t release_chain(hwire_table_t *table, hwire_table_index_t *next,
+                            uint16_t head)
+{
+    uint16_t last = EMPTY;
+    while (head != EMPTY) {
+        uint16_t ref   = head;
+        head           = next[ref - 1u];
+        next[ref - 1u] = last;
+        last           = ref;
+    }
+
+    size_t count = 0;
+    while (last != EMPTY) {
+        uint16_t index = (uint16_t)(last - 1u);
+        last           = next[index];
+        next[index]    = EMPTY;
+        release_entry(table, index);
+        ++count;
+    }
+    return count;
+}
+
+/** Search a slot of the exact index for a removal. */
+NOINLINE static uint32_t search_slot_cs(const hwire_table_t *table,
+                                        const char *key, size_t keylen,
+                                        uint64_t hash, uint16_t *head_out)
+{
+    return find_slot_cs(table, key, keylen, hash, head_out);
+}
+
+/** Search a slot of the ASCII-CI index for a removal. */
+NOINLINE static uint32_t search_slot_ci(const hwire_table_t *table,
+                                        const char *key, size_t keylen,
+                                        uint64_t hash, uint16_t *head_out)
+{
+    return find_slot_ci(table, key, keylen, hash, head_out);
+}
+
+/** Take the pairs with an exact key out of the chain of its CI key. */
+static void unindex_exact_key_ci(const hwire_table_t *table, const char *key,
+                                 size_t keylen)
+{
+    hwire_table_index_t *slots = get_slot_index_ci(table);
+    hwire_table_index_t *next  = get_next_index_ci(table);
+    hwire_table_index_t *tail =
+        next + (size_t)table->capacity * INDEX_NEXT_COUNT_FACTOR;
+    uint64_t hash = compute_bytes_hash_ci(&table->key, key, keylen);
+    uint16_t ref;
+    uint32_t pos   = search_slot_ci(table, key, keylen, hash, &ref);
+    uint16_t first = EMPTY;
+    uint16_t last  = EMPTY;
+
+    for (; ref != EMPTY; ref = next[ref - 1u]) {
+        if (equal_key_cs(table->entries[ref - 1u].key, key, keylen)) {
+            continue;
+        }
+        if (last == EMPTY) {
+            first = ref;
+        } else {
+            next[last - 1u] = ref;
+        }
+        last = ref;
+    }
+    if (last == EMPTY) {
+        erase_slot(table, slots, pos, compute_bytes_hash_ci);
+    } else {
+        slots[pos]       = first;
+        next[last - 1u]  = EMPTY;
+        tail[first - 1u] = last;
+    }
+}
+
+/** Empty the exact slots of all keys in the chain of one CI key. */
+static void unindex_chain_cs(const hwire_table_t *table, uint16_t ref)
+{
+    const hwire_table_index_t *next = get_next_index_ci(table);
+
+    for (; ref != EMPTY; ref = next[ref - 1u]) {
+        hwire_str_t key = table->entries[ref - 1u].key;
+        uint64_t hash   = compute_bytes_hash_cs(&table->key, key.ptr, key.len);
+        uint16_t head;
+        uint32_t pos = search_slot_cs(table, key.ptr, key.len, hash, &head);
+        if (head != EMPTY) {
+            erase_slot(table, get_slot_index_cs(table), pos,
+                       compute_bytes_hash_cs);
+        }
+    }
+}
+
+/** Remove all exact matches. */
+size_t hwire_table_remove(hwire_table_t *table, const char *key, size_t keylen)
+{
+    if (!(table->mode & HWIRE_TABLE_CASE_SENSITIVE)) {
+        return 0;
+    }
+
+    uint64_t hash = compute_bytes_hash_cs(&table->key, key, keylen);
+    size_t count  = 0;
+    for (; table; table = table->next) {
+        uint16_t head;
+        uint32_t pos = search_slot_cs(table, key, keylen, hash, &head);
+        if (head == EMPTY) {
+            continue;
+        }
+        if (table->mode & HWIRE_TABLE_CASE_INSENSITIVE) {
+            unindex_exact_key_ci(table, key, keylen);
+        }
+        erase_slot(table, get_slot_index_cs(table), pos, compute_bytes_hash_cs);
+        count += release_chain(table, get_next_index_cs(table), head);
+    }
+    return count;
+}
+
+/** Remove all ASCII-CI matches. */
+size_t hwire_table_remove_ci(hwire_table_t *table, const char *key,
+                             size_t keylen)
+{
+    if (!(table->mode & HWIRE_TABLE_CASE_INSENSITIVE)) {
+        return 0;
+    }
+
+    uint64_t hash = compute_bytes_hash_ci(&table->key, key, keylen);
+    size_t count  = 0;
+    for (; table; table = table->next) {
+        uint16_t head;
+        uint32_t pos = search_slot_ci(table, key, keylen, hash, &head);
+        if (head == EMPTY) {
+            continue;
+        }
+        if (table->mode & HWIRE_TABLE_CASE_SENSITIVE) {
+            unindex_chain_cs(table, head);
+        }
+        erase_slot(table, get_slot_index_ci(table), pos, compute_bytes_hash_ci);
+        count += release_chain(table, get_next_index_ci(table), head);
+    }
+    return count;
+}
+
+/** Take one entry out of an index. Return zero without a change if the index
+ * does not contain it. Its next reference stays for iterators. */
+static inline int unindex_entry(const hwire_table_t *table, uint16_t index,
+                                hwire_table_index_t *slots,
+                                compute_bytes_hash_fn compute_bytes_hash,
+                                find_slot_fn lookup_slot)
+{
+    hwire_table_index_t *next = slots + get_index_slot_count(table);
+    hwire_table_index_t *tail =
+        next + (size_t)table->capacity * INDEX_NEXT_COUNT_FACTOR;
+    hwire_str_t key = table->entries[index].key;
+    uint64_t hash   = compute_bytes_hash(&table->key, key.ptr, key.len);
+    uint16_t target = (uint16_t)(index + 1u);
+    uint16_t before = EMPTY;
+    uint16_t head;
+    uint32_t pos = lookup_slot(table, key.ptr, key.len, hash, &head);
+
+    for (uint16_t ref = head; ref != target; ref = next[ref - 1u]) {
+        if (ref == EMPTY) {
+            return 0;
+        }
+        before = ref;
+    }
+
+    uint16_t after = next[index];
+    if (before != EMPTY) {
+        next[before - 1u] = after;
+        if (after == EMPTY) {
+            tail[head - 1u] = before;
+        }
+    } else if (after != EMPTY) {
+        slots[pos]       = after;
+        tail[after - 1u] = tail[index];
+    } else {
+        erase_slot(table, slots, pos, compute_bytes_hash);
+    }
+    return 1;
+}
+
+/** Find the segment of the position, then remove its pair from every index. */
+hwire_table_code_t hwire_table_remove_at(hwire_table_t *table,
+                                         const hwire_table_iter_t *iter)
+{
+    if (!iter || !iter->table) {
+        return HWIRE_TABLE_EINVAL;
+    }
+    while (table && table != iter->table) {
+        table = table->next;
+    }
+    if (!table || iter->index >= table->len) {
+        return HWIRE_TABLE_EINVAL;
+    }
+
+    /* Both indexes contain the same pairs, so the first one decides. */
+    if ((table->mode & HWIRE_TABLE_CASE_SENSITIVE) &&
+        !unindex_entry(table, iter->index, get_slot_index_cs(table),
+                       compute_bytes_hash_cs, search_slot_cs)) {
+        return HWIRE_TABLE_EINVAL;
+    }
+    if ((table->mode & HWIRE_TABLE_CASE_INSENSITIVE) &&
+        !unindex_entry(table, iter->index, get_slot_index_ci(table),
+                       compute_bytes_hash_ci, search_slot_ci)) {
+        return HWIRE_TABLE_EINVAL;
+    }
+    release_entry(table, iter->index);
+    return HWIRE_TABLE_OK;
 }
 
 /** Update the iterator for a case-sensitive entry. */
@@ -818,9 +1160,16 @@ size_t hwire_table_count_ci(const hwire_table_t *table,
 const hwire_kv_pair_t *hwire_table_iterate(const hwire_table_t *table,
                                            hwire_table_iter_t *iter)
 {
-    const hwire_table_t *segment = iter->table ? iter->table : table;
-    size_t index                 = iter->table ? (size_t)iter->index + 1u : 0;
-    for (; segment; segment = segment->next) {
+    const hwire_table_t *segment = table;
+    size_t index                 = 0;
+    if (iter->table) {
+        segment = iter->table;
+        index   = segment->first ? get_order_next(segment)[iter->index] :
+                                   (size_t)iter->index + 1u;
+    } else if (segment) {
+        index = get_first_entry(segment);
+    }
+    while (segment) {
         if (index < segment->len) {
             *iter = (hwire_table_iter_t){
                 .table = segment,
@@ -828,7 +1177,10 @@ const hwire_kv_pair_t *hwire_table_iterate(const hwire_table_t *table,
             };
             return &segment->entries[index];
         }
-        index = 0;
+        segment = segment->next;
+        if (segment) {
+            index = get_first_entry(segment);
+        }
     }
     return NULL;
 }

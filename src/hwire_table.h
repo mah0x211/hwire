@@ -46,8 +46,9 @@ typedef struct {
 /**
  * @brief Element type for caller-owned table index storage.
  *
- * References encode entry index + 1; zero means an empty slot or the end of a
- * duplicate chain. Applications allocate the required number of elements with
+ * Slots and duplicate chains encode entry index + 1; zero means an empty slot
+ * or the end of a chain. The insertion order, which is only stored after a
+ * removal, uses plain indexes. Applications allocate the required elements with
  * HWIRE_TABLE_INDEX_CAPACITY or HWIRE_TABLE_INDEX_BOTH_CAPACITY.
  */
 typedef uint16_t hwire_table_index_t;
@@ -64,13 +65,15 @@ typedef enum {
 
 /**
  * Elements per pair for one index: the selected slot multiplier plus 2u
- * for N duplicate-next references and N duplicate-tail references.
+ * for N duplicate-next references and N duplicate-tail references, plus 2u for
+ * the next and previous pair in insertion order.
  */
-#define HWIRE_TABLE_INDEX_FACTOR(slots_capacity) ((size_t)(slots_capacity) + 2u)
+#define HWIRE_TABLE_INDEX_FACTOR(slots_capacity) ((size_t)(slots_capacity) + 4u)
 
-/** Two indexes each need their own slots, duplicate-next and duplicate-tail. */
+/** Two indexes each need their own slots, duplicate-next and duplicate-tail.
+ * They share the insertion order. */
 #define HWIRE_TABLE_INDEX_BOTH_FACTOR(slots_capacity)                          \
-    (HWIRE_TABLE_INDEX_FACTOR(slots_capacity) * 2u)
+    (((size_t)(slots_capacity) + 2u) * 2u + 2u)
 
 /** Number of index elements for exact-only or CI-only lookup.
  * Both arguments must be supported values; these macros do not validate them.
@@ -97,8 +100,13 @@ typedef struct hwire_table {
     hwire_table_key_t key;
     uint32_t mask;
     uint16_t capacity;
-    uint16_t len;
-    hwire_table_mode_t mode;  /**< Validated indexing flags */
+    uint16_t len;            /**< Used entries, including removed pairs */
+    hwire_table_mode_t mode; /**< Validated indexing flags */
+    /* The first removal sets the next three. While first is 0, last and free
+     * are not initialized. */
+    uint16_t first;           /**< First pair index + 1; 0 before a removal */
+    uint16_t last;            /**< Last pair index if len equals capacity */
+    uint16_t free;            /**< First removed entry index + 1, or 0 */
     struct hwire_table *next; /**< Next caller-owned segment, or NULL */
     struct hwire_table *tail; /**< Last segment; authoritative at chain root */
 } hwire_table_t;
@@ -123,8 +131,8 @@ typedef struct {
 
 /** Results of operations that can reject an input or exhaust pair capacity. */
 typedef enum {
-    HWIRE_TABLE_OK        = 0,
-    HWIRE_TABLE_EINVAL    = -1, /**< Invalid argument, pair slice or link */
+    HWIRE_TABLE_OK     = 0,
+    HWIRE_TABLE_EINVAL = -1, /**< Invalid argument, slice, link or position */
     HWIRE_TABLE_ECAPACITY = -2, /**< Unsupported initialization capacity */
     HWIRE_TABLE_EFULL     = -3  /**< Pair capacity already exhausted */
 } hwire_table_code_t;
@@ -158,15 +166,17 @@ void hwire_table_key_init(hwire_table_key_t *key, uint64_t seed);
  * @return HWIRE_TABLE_OK on success; HWIRE_TABLE_EINVAL for invalid pointers,
  *         mode or slots_capacity; HWIRE_TABLE_ECAPACITY for invalid capacity.
  *
- * No allocation occurs. Initialization zeroes the complete index array for
- * the selected mode and slot capacity, leaving the pair array unchanged. The build uses AES hashing when the compiler target
- * enables ARM NEON/AES or x86 AES/SSE2/SSSE3, otherwise SipHash-1-3. Use target
- * flags such as -mcpu=native on ARM or -march=native (or -maes -mssse3) on x86.
- * Define HWIRE_NO_AES or HWIRE_NO_SIMD to select SipHash-1-3. There is no
- * runtime CPU check. On invalid arguments the table, entries, and index are
- * unchanged. A successful reset invalidates prior pair and iterator results.
- * Unlink all following segments before resetting a chain root; do not reset a
- * linked segment.
+ * No allocation occurs. Initialization zeroes the slots and duplicate chains
+ * for the selected mode and slot capacity, leaving the pair array unchanged.
+ * The insertion order at the end of the index array is written by the first
+ * removal. The build uses AES hashing when the compiler target enables ARM
+ * NEON/AES or x86 AES/SSE2/SSSE3, otherwise SipHash-1-3. Use target flags such
+ * as -mcpu=native on ARM or -march=native (or -maes -mssse3) on x86. Define
+ * HWIRE_NO_AES or HWIRE_NO_SIMD to select SipHash-1-3. There is no runtime CPU
+ * check. On invalid arguments the table, entries, and index are unchanged. A
+ * successful reset invalidates prior pair and iterator results. Unlink all
+ * following segments before resetting a chain root; do not reset a linked
+ * segment.
  */
 hwire_table_code_t
 hwire_table_init(hwire_table_t *table, const hwire_table_key_t *key,
@@ -176,7 +186,8 @@ hwire_table_init(hwire_table_t *table, const hwire_table_key_t *key,
 
 /**
  * @brief Append an exclusively owned, standalone segment to a full chain.
- * @param table Initialized chain root; its final segment must be full.
+ * @param table Initialized chain root; its final segment must be full, without
+ *              the entry of a removed pair.
  * @param next_table Initialized standalone segment with compatible storage.
  * @return HWIRE_TABLE_OK or HWIRE_TABLE_EINVAL for NULL, self-link, nonfull
  *         tail, already linked segment, or incompatible indexing storage.
@@ -214,10 +225,53 @@ hwire_table_t *hwire_table_unlink(hwire_table_t *table);
  *
  * A failed push leaves the table unchanged. The caller retains ownership of
  * key and value bytes. Values are not normalized or combined. Inserts into the
- * final segment; EFULL means that segment needs another linked segment.
+ * final segment; EFULL means that segment needs another linked segment. The new
+ * pair is the last one in insertion order, also when it takes the entry of a
+ * removed pair, which happens once every entry has been used.
  */
 hwire_table_code_t hwire_table_push(hwire_table_t *table,
                                     const hwire_kv_pair_t *kv);
+
+/**
+ * @brief Remove every pair whose key matches exactly.
+ * @param table Non-NULL initialized chain root.
+ * @param key Non-NULL key bytes; use an empty string when keylen is zero.
+ * @param keylen Number of key bytes; embedded NUL bytes are significant.
+ * @return Number of removed pairs in all segments; zero if absent or exact
+ *         indexing was disabled during initialization.
+ *
+ * Remaining pairs keep their addresses and insertion order, and iterators at
+ * them stay valid. An iterator at a removed pair can continue with
+ * hwire_table_iterate until the next change of the table. The stored key bytes
+ * must still be readable. Later pushes reuse the entries of removed pairs in
+ * the final segment; those in other segments stay unused.
+ */
+size_t hwire_table_remove(hwire_table_t *table, const char *key, size_t keylen);
+
+/**
+ * @brief Remove every pair whose key matches ignoring ASCII case.
+ *
+ * Arguments, result and effects are those of hwire_table_remove, with the
+ * comparison of hwire_table_get_ci.
+ */
+size_t hwire_table_remove_ci(hwire_table_t *table, const char *key,
+                             size_t keylen);
+
+/**
+ * @brief Remove the pair at an iterator position.
+ * @param table Initialized chain root containing the pair.
+ * @param iter Position from a lookup or iteration; not modified.
+ * @return HWIRE_TABLE_OK, or HWIRE_TABLE_EINVAL without a change for NULL
+ *         arguments, an empty iterator, a position outside the chain or a pair
+ *         that is already removed.
+ *
+ * The iterator can continue with hwire_table_iterate, hwire_table_next and
+ * hwire_table_next_ci until the next change of the table. Otherwise the effects
+ * are those of hwire_table_remove. Follows the duplicates before the pair, so
+ * the time grows with their number.
+ */
+hwire_table_code_t hwire_table_remove_at(hwire_table_t *table,
+                                         const hwire_table_iter_t *iter);
 
 /**
  * @brief Find the first pair whose key matches exactly, byte for byte.
