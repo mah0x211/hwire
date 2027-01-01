@@ -960,14 +960,16 @@ Build the table alongside the parser as described in
   lengths may vary.
 - **Caller-controlled growth** — link another segment when full; existing
   pairs and indexes remain in place.
-- **Stable entries** — inserting pairs never moves existing entries or
-  invalidates their addresses.
+- **Stable entries** — inserting or removing pairs never moves the other
+  entries or invalidates their addresses.
+- **Removal** — remove all pairs with a key, or the one at an iterator. Later
+  pairs reuse the space.
 - **Borrowed key/value storage** — copies pair descriptors and references the
   supplied bytes without copying or modifying them.
 - **Selectable indexes** — enable exact lookup, ASCII case-insensitive lookup,
   or both.
 - **Insertion order** — duplicate traversal and full-table iteration preserve
-  the order in which pairs were pushed.
+  the order in which pairs were pushed, also after removals.
 - **Accelerated hashing** — selects AES instructions on supported ARM and x86
   build targets, with SipHash-1-3 as the fallback.
 
@@ -986,8 +988,8 @@ Build the table alongside the parser as described in
 `hwire_table_push` copies an `hwire_kv_pair_t`, whose `key` and `value` are
 `hwire_str_t` slices (`len`, `ptr`). It borrows the referenced bytes. Keep the
 pair and index arrays and referenced storage alive while using the table.
-Stored keys must remain unchanged. Pairs remain at stable addresses after
-subsequent pushes; reinitialization invalidates all returned pairs and iterator
+Stored keys must remain unchanged. Pairs remain at stable addresses until they
+are removed; reinitialization invalidates all returned pairs and iterator
 positions. Do not modify the index or descriptor fields directly.
 
 Keys are length-delimited byte sequences: empty keys, embedded NUL, and UTF-8
@@ -1014,13 +1016,13 @@ headers; exact-only mode is suitable for case-sensitive query parameters.
 
 All `capacity` entries can be filled, including with distinct keys.
 No entries need to be reserved to keep the hash index
-below a load-factor threshold. The table never rehashes, resizes, or allocates
-additional storage. After `capacity` pairs have been stored, another push returns
+below a load-factor threshold. The table never resizes or allocates
+additional storage. While `capacity` pairs are stored, another push returns
 `HWIRE_TABLE_EFULL`. Link another caller-owned segment to extend the chain.
 Each segment retains its own capacity and index. Applications control allocation,
-pooling and the total pair limit. Deletion of individual pairs is not supported.
-Operate on the chain root for push, link and unlink; do not reinitialize linked
-segments. Link and unlink invalidate existing iterators.
+pooling and the total pair limit.
+Operate on the chain root for push, remove, link and unlink; do not reinitialize
+linked segments. Link and unlink invalidate existing iterators.
 
 ## API
 
@@ -1068,12 +1070,14 @@ Let `N` be the pair capacity and `S` the selected slot multiplier.
 
 | Macro | Elements | Layout |
 |---|---:|---|
-| `HWIRE_TABLE_INDEX_CAPACITY(N, S)` | `(S + 2) * N` | `S * N` hash slots, `N` duplicate-next references, `N` duplicate-tail references |
-| `HWIRE_TABLE_INDEX_BOTH_CAPACITY(N, S)` | `2 * (S + 2) * N` | One layout for exact lookup and one for CI lookup |
+| `HWIRE_TABLE_INDEX_CAPACITY(N, S)` | `(S + 4) * N` | `S * N` hash slots, `N` duplicate-next references, `N` duplicate-tail references, `2 * N` references for the insertion order |
+| `HWIRE_TABLE_INDEX_BOTH_CAPACITY(N, S)` | `(2 * (S + 2) + 2) * N` | Slots and duplicate references for exact lookup and again for CI lookup, then one insertion order |
 
-`HWIRE_TABLE_INDEX_FACTOR(slots_capacity)` is the slot multiplier plus `2u`,
-for the duplicate-next and duplicate-tail regions.
-`HWIRE_TABLE_INDEX_BOTH_FACTOR(slots_capacity)` is twice that factor.
+`HWIRE_TABLE_INDEX_FACTOR(slots_capacity)` and
+`HWIRE_TABLE_INDEX_BOTH_FACTOR(slots_capacity)` are the elements per pair in
+this table. The insertion order is written by the first removal; tables without
+removals never touch it. Always size the array with these macros: a smaller one
+is written out of bounds by a removal.
 
 ```c
 enum { CAPACITY = HWIRE_TABLE_CAPACITY(100) };
@@ -1110,7 +1114,7 @@ capacity macro when both flags are set. Zero or unknown mode bits and
 unsupported slot capacities return
 `HWIRE_TABLE_EINVAL`. The pair capacity must be a power of two in [1, 32768];
 unsupported pair capacities return `HWIRE_TABLE_ECAPACITY`. Initialization
-clears the complete index array for the
+clears the hash slots and duplicate references for the
 selected mode and slot capacity and leaves the pair array unchanged. Return
 `HWIRE_TABLE_OK`, `HWIRE_TABLE_EINVAL`, or `HWIRE_TABLE_ECAPACITY`. Invalid
 arguments leave the table and both arrays unchanged. Unlink all following
@@ -1123,7 +1127,7 @@ hwire_table_t *hwire_table_unlink(hwire_table_t *table);
 ```
 
 Link an initialized, exclusively owned standalone segment to a chain whose
-final segment is full. Single-index segments are compatible with either
+final segment is full; a segment with an entry to reuse is not. Single-index segments are compatible with either
 single comparison mode; dual-index segments require dual-index storage.
 Link copies the root key and mode, clears the appended index and resets its
 length without modifying pair bytes. Each segment keeps its selected slot count;
@@ -1157,7 +1161,58 @@ hwire_table_code_t hwire_table_push(hwire_table_t *table,
 
 Append one pair to the final segment of an initialized chain. Nonempty slices
 require non-NULL pointers. Return `HWIRE_TABLE_OK`, `HWIRE_TABLE_EINVAL`, or
-`HWIRE_TABLE_EFULL`. A failed push leaves the table unchanged.
+`HWIRE_TABLE_EFULL`. A failed push leaves the table unchanged. After all entries
+have been used, a push takes the entry of a removed pair in the final segment.
+The new pair is still the last one in insertion order.
+
+```c
+size_t hwire_table_remove(hwire_table_t *table, const char *key, size_t keylen);
+size_t hwire_table_remove_ci(hwire_table_t *table, const char *key,
+                             size_t keylen);
+hwire_table_code_t hwire_table_remove_at(hwire_table_t *table,
+                                         const hwire_table_iter_t *iter);
+```
+
+`hwire_table_remove` and `hwire_table_remove_ci` remove every pair in all
+segments whose key matches exactly or ignoring ASCII case. Return the number of
+removed pairs, which is zero if no key matches or the requested index was not
+enabled. `table` and `key` must be non-NULL.
+
+`hwire_table_remove_at` removes only the pair at an iterator. Return
+`HWIRE_TABLE_EINVAL` without a change for a NULL argument, an iterator without
+a position or of another chain, and a pair that is already removed. It follows
+the duplicates before the pair, so its time grows with their number.
+
+The bytes of all stored keys must still be readable. Removal has these effects on
+pairs and iterators:
+
+- Remaining pairs keep their addresses and their order. Iterators at them stay
+  valid.
+- An iterator at a removed pair can be used until the next change of the table.
+  `hwire_table_iterate` continues after the pair. `hwire_table_next` and
+  `hwire_table_next_ci` do so only after `hwire_table_remove_at`.
+- A pointer to a removed pair must not be used after the next push.
+- In a chain, only the final segment reuses entries. Those of pairs removed from
+  other segments stay unused.
+
+To replace the value of a key, remove the key and push the new pair. In a chain
+this push returns `HWIRE_TABLE_EFULL` if the final segment is full and none of the
+removed pairs was in it. Have another segment ready to link before removing the old
+pair, or it is lost.
+
+```c
+/* Forward no connection headers and none of our own cookies. */
+hwire_table_remove_ci(&headers, "Connection", 10);
+
+hwire_table_iter_t iter;
+const hwire_kv_pair_t *cookie =
+    hwire_table_get_ci(&headers, "Set-Cookie", 10, &iter);
+for (; cookie; cookie = hwire_table_next_ci(&iter)) {
+    if (cookie->value.len >= 4 && memcmp(cookie->value.ptr, "app=", 4) == 0) {
+        hwire_table_remove_at(&headers, &iter);
+    }
+}
+```
 
 ```c
 const hwire_kv_pair_t *hwire_table_get(const hwire_table_t *table,
@@ -1253,11 +1308,12 @@ non-NULL cursor with `{0}` before the first call. Each result records the
 current pair. Return NULL at the end without changing the cursor. The same cursor may be used for next/next_ci; iteration
 then continues after its current pair. Pairs appended during iteration become
 visible on later calls. Link, unlink and reset invalidate prior cursor positions.
+Pairs may be removed during iteration, as described above.
 
 | Result | Meaning |
 |---|---|
 | `HWIRE_TABLE_OK` (0) | Operation succeeded |
-| `HWIRE_TABLE_EINVAL` (-1) | Invalid argument, pair slice or link |
+| `HWIRE_TABLE_EINVAL` (-1) | Invalid argument, pair slice, link or iterator position |
 | `HWIRE_TABLE_ECAPACITY` (-2) | Initialization capacity is unsupported |
 | `HWIRE_TABLE_EFULL` (-3) | Pair capacity is exhausted |
 

@@ -63,9 +63,9 @@ static void test_capacity(void)
     assert(HWIRE_TABLE_CAPACITY(32769) == 0);
     assert(sizeof(hwire_table_index_t) == 2u);
     assert(HWIRE_TABLE_INDEX_CAPACITY(CAP, HWIRE_TABLE_SLOTS_CAP_2N) ==
-           (size_t)CAP * 4u);
+           (size_t)CAP * 6u);
     assert(HWIRE_TABLE_INDEX_BOTH_CAPACITY(CAP, HWIRE_TABLE_SLOTS_CAP_2N) ==
-           (size_t)CAP * 8u);
+           (size_t)CAP * 10u);
 
     hwire_table_key_t key = {
         {1, 2}
@@ -173,7 +173,8 @@ static void test_index_modes_and_initialization(void)
                        1u] == marker);
     for (size_t i = 0;
          i < HWIRE_TABLE_INDEX_CAPACITY(N, HWIRE_TABLE_SLOTS_CAP_2N); ++i) {
-        assert(exact_index[i + 1u] == 0);
+        /* Initialization leaves the insertion order at the end alone. */
+        assert(exact_index[i + 1u] == (i < N * 4u ? 0 : marker));
     }
 
     hwire_kv_pair_t a             = pair("foo", 3, "A", 1);
@@ -205,7 +206,7 @@ static void test_index_modes_and_initialization(void)
     for (size_t i = 0;
          i < HWIRE_TABLE_INDEX_BOTH_CAPACITY(N, HWIRE_TABLE_SLOTS_CAP_2N);
          ++i) {
-        assert(ci_index[i + 1u] == 0);
+        assert(ci_index[i + 1u] == (i < N * 8u ? 0 : marker));
     }
 }
 
@@ -507,7 +508,7 @@ static void test_ci_only(void)
     assert(t.mode == HWIRE_TABLE_CASE_INSENSITIVE);
     for (size_t i = 0;
          i < HWIRE_TABLE_INDEX_CAPACITY(N, HWIRE_TABLE_SLOTS_CAP_2N); i++) {
-        assert(indexes[i + 1u] == 0);
+        assert(indexes[i + 1u] == (i < N * 4u ? 0 : marker));
     }
     for (size_t i = 0; i < N; i++) {
         assert(push(&t, &input[i]) == &storage[i]);
