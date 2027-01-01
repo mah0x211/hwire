@@ -11,6 +11,16 @@ case-insensitive maps are measured separately. HTTP parsing is excluded.
 |---|---:|---:|---|
 | Reserved | 32 / 64 / 128 | Same as key count | Before insert/lookup timing; included in build |
 | Growth, allocated | 256 | 32 | Standard library allocation |
+| Removal | 25 / 51 / 102 | 32 / 64 / 128 | Before removal timing |
+
+Removal fills 80% of the reserve, removes a random half of the keys and inserts
+as many other keys:
+
+| Reserve | Filled | Removed and inserted |
+|---:|---:|---:|
+| 32 | 25 | 12 |
+| 64 | 51 | 25 |
+| 128 | 102 | 51 |
 
 The driver selects keys from the pre-generated
 [header corpus](../data/headers/headers_512.h). It removes ASCII-CI duplicates,
@@ -34,6 +44,9 @@ timers, samples or result validation.
 | Build, ns/table | Initial context/storage acquisition and initialization, then all insertions |
 | Insert, ns/key | All insertions; initial setup excluded, growth included |
 | Hit / miss, ns/lookup | Searches in the fully populated container |
+| Remove, ns/key | Removals by key from the filled container |
+| Insert after removal, ns/key | Insertions of other keys after the removals |
+| Hit / miss after removal, ns/lookup | Searches after the removals and insertions, next to the same searches in a container filled with the same pairs without a removal |
 | Memory (bytes) / Bytes/key | Final live container/storage bytes / stored unique keys |
 | Slot load factor | Stored unique keys / allocated hash slots, returned by each adapter; distinct from entry-capacity usage and the configured maximum |
 | Extensions | Additional capacity transitions after the initial 32-key reservation |
@@ -54,7 +67,8 @@ correction over nine stopping points. Iterations are calibrated to about
 achieved precision appear on stderr; unmet targets are marked in the report.
 The mean cost of an empty timer pair is calibrated before measurement and
 subtracted from each measured interval. Build/insert time a complete population; hit/miss time repeated complete
-traversals, amortizing timer calls. No fixed lookup-count scenario is added.
+traversals, amortizing timer calls. Removal times all removals or insertions of
+one container at once. No fixed lookup-count scenario is added.
 
 
 ## Adding a Benchmark Target
@@ -129,6 +143,9 @@ The driver uses the functions as follows:
 | Build | Input preparation | Constructor, then one push per key | Free context |
 | Insert | Constructor | One push per key, including triggered growth | Free context |
 | Hit / Miss | Constructor and population | Repeated get or get_ci | Free context |
+| Remove | Constructor and population to 80% | One remove or remove_ci per removed key | Free context |
+| Insert after removal | The same and all removals | One push per new key | Free context |
+| Hit / Miss after removal | The same and all insertions | Repeated get or get_ci | Free context |
 | Memory / load / extensions | Constructor and population | No timed interval | Read metadata, then free context |
 
 Construction and population also run during untimed metadata preparation and
@@ -225,6 +242,31 @@ void name_hashmap_free(void *context);
 int name_hashmap_push(void *context, const hwire_kv_pair_t *pair);
 
 /**
+ * Remove a key by its length and exact bytes from a case-sensitive context.
+ * Use the native removal API. Called once per removed key inside Remove timing,
+ * and outside timing when preparing the measurements after removal. Later
+ * pushes may reuse the space; the map never holds more keys than reserved.
+ *
+ * @param context Map created by a reserved case-sensitive constructor.
+ * @param key Borrowed key bytes; NUL termination is not required.
+ * @param len Key length in bytes, excluding any terminating NUL.
+ * @return Nonzero if a pair was removed; zero if the key is absent.
+ */
+int name_hashmap_remove(void *context, const char *key, size_t len);
+
+/**
+ * Remove a key using ASCII case-insensitive hashing and equality.
+ * Called like name_hashmap_remove, for a CI context. Keys may differ in ASCII
+ * casing from stored keys.
+ *
+ * @param context Map created by a reserved CI constructor.
+ * @param key Borrowed key bytes; NUL termination is not required.
+ * @param len Key length in bytes, excluding any terminating NUL.
+ * @return Nonzero if a pair was removed; zero if the key is absent.
+ */
+int name_hashmap_remove_ci(void *context, const char *key, size_t len);
+
+/**
  * Find a key by its length and exact bytes in a case-sensitive context.
  * Called repeatedly inside both Hit and Miss timing after population.
  * Hash the supplied slice and use the map's native lookup. Return the stored
@@ -296,7 +338,7 @@ An adapter may also export `name_hashmap_new_exact_<config>`,
 `name_hashmap_new_ci_<config>`, their `new_growth_` counterparts and
 `name_hashmap_name_<config>`. The generator discovers these constructor
 suffixes and registers additional configurations sharing the base adapter's
-lookup, insertion and cleanup functions. Configuration suffixes and display
+lookup, insertion, removal and cleanup functions. Configuration suffixes and display
 names are supplied by adapters; registration embeds no implementation names.
 
 # Benchmark
@@ -336,7 +378,7 @@ revisions; each target owns its `fetch.sh` and `config.mk`.
 
 | Command | Action |
 |---|---|
-| `make` / `make run` | Build and measure all four scenarios |
+| `make` / `make run` | Build and measure all scenarios |
 | `make setup` | Fetch the pinned dependencies of registered adapters |
 | `make build` | Fetch dependencies and build the timing binaries |
 | `make growth` | Measure only the expansion scenario |
@@ -424,6 +466,10 @@ filled completely; slot loads are 50%, 25% and 12.5% respectively. Growth uses
 32+32+64+128 entries: the initial segment plus three extensions. Linked tables
 report aggregate slot load. Each KV is stored once in the pair array, and the
 hash may be inlined.
+
+The first removal stores the insertion order of the whole pair array. Remove
+includes this work. About half of the insertions after the removals use entries
+of removed pairs.
 
 </details>
 

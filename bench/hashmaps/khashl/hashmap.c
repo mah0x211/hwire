@@ -92,6 +92,19 @@ int khashl_hashmap_push(void *ctx, const hwire_kv_pair_t *pair)
     kh_val(&map->values, pos) = *pair;
     return 1;
 }
+static int khashl_hashmap_delete(khashl_hashmap_t *map, khashl_key_t key)
+{
+    khint_t pos = storage_get(&map->values, key);
+    return pos != kh_end(&map->values) && storage_del(&map->values, pos);
+}
+int khashl_hashmap_remove(void *ctx, const char *key, size_t len)
+{
+    return khashl_hashmap_delete(ctx, (khashl_key_t){key, len, 0});
+}
+int khashl_hashmap_remove_ci(void *ctx, const char *key, size_t len)
+{
+    return khashl_hashmap_delete(ctx, (khashl_key_t){key, len, 1});
+}
 const hwire_kv_pair_t *khashl_hashmap_get(const void *ctx, const char *key, size_t len)
 {
     const khashl_hashmap_t *map = ctx;

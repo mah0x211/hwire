@@ -51,9 +51,14 @@ def write_table(out, variant, directory=None):
             f"int {name}_hashmap_push(void *, const hwire_kv_pair_t *);",
         ])
         lines.append(f"BENCH_DIRECT_POPULATE({name}_populate, {name}_hashmap_push)")
+        lines.append(f"BENCH_DIRECT_PUSH({name}_push_pairs, {name}_hashmap_push)")
+        for mode in ("remove", "remove_ci"):
+            lines.append(f"int {name}_hashmap_{mode}(void *, const char *, size_t);")
+            lines.append(f"BENCH_DIRECT_REMOVE({name}_{mode}_keys, {name}_hashmap_{mode})")
         for mode in ("get", "get_ci"):
             lines.append(f"const hwire_kv_pair_t *{name}_hashmap_{mode}(const void *, const char *, size_t);")
             lines.append(f"BENCH_DIRECT_LOOKUP({name}_measure_{mode}, {name}_hashmap_{mode})")
+            lines.append(f"BENCH_DIRECT_SEARCH({name}_search_{mode}, {name}_hashmap_{mode})")
         for config in configurations(name, root):
             suffix = "_" + config if config else ""
             rows.append(
@@ -62,7 +67,9 @@ def write_table(out, variant, directory=None):
                 f'{name}_hashmap_new_growth_exact{suffix}, {name}_hashmap_new_growth_ci{suffix}, '
                 f'{name}_hashmap_free, {name}_hashmap_bytes, {name}_hashmap_loadfactor, '
                 f'{name}_hashmap_growths, {name}_populate, '
-                f'{name}_measure_get, {name}_measure_get_ci}},')
+                f'{name}_measure_get, {name}_measure_get_ci, '
+                f'{name}_push_pairs, {name}_remove_keys, {name}_remove_ci_keys, '
+                f'{name}_search_get, {name}_search_get_ci}},')
     lines.extend(["static const hashmap_t maps[] = {", *rows, "};",
                   f'#define BENCH_VARIANT "{variant}"'])
     write_generated(out, lines)

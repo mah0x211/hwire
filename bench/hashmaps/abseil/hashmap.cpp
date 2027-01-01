@@ -109,6 +109,22 @@ extern "C" int abseil_hashmap_push(void *ctx, const hwire_kv_pair_t *data)
     return 1;
 }
 
+static int abseil_hashmap_erase(void *ctx, const char *key, size_t len)
+{
+    abseil_hashmap_t *map = static_cast<abseil_hashmap_t *>(ctx);
+    return map->values.erase(abseil_key_t{key, len}) != 0;
+}
+
+extern "C" int abseil_hashmap_remove(void *ctx, const char *key, size_t len)
+{
+    return abseil_hashmap_erase(ctx, key, len);
+}
+
+extern "C" int abseil_hashmap_remove_ci(void *ctx, const char *key, size_t len)
+{
+    return abseil_hashmap_erase(ctx, key, len);
+}
+
 static const hwire_kv_pair_t *
 abseil_hashmap_find(const void *ctx, const char *key, size_t len)
 {
